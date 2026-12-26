@@ -29,8 +29,7 @@ async function tmp(): Promise<string> {
 async function connect(url: string, token: string): Promise<Client> {
   const client = new Client({ name: 'test-agent', version: '1.0.0' })
   const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } })
-  // The SDK's own types disagree with exactOptionalPropertyTypes (sessionId?: string).
-  await client.connect(transport as unknown as Parameters<Client['connect']>[0])
+  await client.connect(transport)
   return client
 }
 

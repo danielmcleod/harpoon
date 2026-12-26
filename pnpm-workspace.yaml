@@ -5,3 +5,18 @@ onlyBuiltDependencies:
 # The Agent SDK is installed for its types only; skip the bundled Claude binaries it lists as optional.
 ignoredOptionalDependencies:
   - '@anthropic-ai/claude-agent-sdk-*'
+# Security fixes of indirect dependencies, within the range their parents ask for.
+overrides:
+  '@hono/node-server@2': ^2.1.6
+  body-parser@2: ^2.4.0
+  cross-spawn@7: ^7.1.1
+  fast-uri@3: ^3.1.9
+  hono@4: ^4.13.26
+  semver@5: ^5.7.3
+  semver@6: ^6.3.2
+  semver@7: ^7.8.6
+  tar@7: ^7.5.24
+  ws@8: ^8.23.0
+  # Optional peers nothing here uses (Windows installers are built with NSIS).
+  happy-dom: '-'
+  electron-builder-squirrel-windows: '-'

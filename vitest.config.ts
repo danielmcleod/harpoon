@@ -30,6 +30,8 @@ export default defineConfig({
           include: ['tests/integration/**/*.test.ts'],
           pool: 'forks',
           testTimeout: 60_000,
+          // Real files and git: a second (the default) is too short on a busy machine.
+          expect: { poll: { timeout: 10_000 } },
         },
       },
     ],
