@@ -15,6 +15,9 @@ export function useModel(): Model {
   return useStore((s) => s.project?.model ?? EMPTY)
 }
 
+/** The model right now, for code that runs outside a render. */
+export const modelNow = (): Model => getState().project?.model ?? EMPTY
+
 export function useScene(model: Model): Scene {
   const expanded = useStore((s) => s.ui.expanded)
   const focusId = useStore((s) => s.ui.focusId)

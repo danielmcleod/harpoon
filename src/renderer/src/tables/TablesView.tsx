@@ -15,13 +15,13 @@ import { resolveWithAi } from '../ai/resolve.ts'
 import { AI_NOTE_SHORT } from '../ai/AiNote.tsx'
 import type { Op } from '@shared/model/ops.ts'
 import { STATUSES } from '@shared/model/schema.ts'
-import type { Status } from '@shared/model/schema.ts'
+import type { Model, Status } from '@shared/model/schema.ts'
 import { Button } from '../components/ui/Button.tsx'
 import { cn } from '../lib/cn.ts'
 import { invoke } from '../ipc/client.ts'
 import { edit, select, toast } from '../state/actions.ts'
 import { setUi, useStore } from '../state/store.ts'
-import { useModel } from '../canvas/useScene.ts'
+import { modelNow, useModel } from '../canvas/useScene.ts'
 import { reveal } from '../panels/ArchitectureTree.tsx'
 import { STATUS_LABEL } from '../panels/inspector/NodeInspector.tsx'
 import { changeColumns, connectorColumns, dataColumns, endpointColumns, problemColumns, serviceColumns } from './columns.tsx'
@@ -49,6 +49,17 @@ export function showOnCanvas(kind: 'node' | 'connector', id: string): void {
   }
 }
 
+function entityName(m: Model, kind: string, id: string | null): string {
+  if (id === null) return m.meta.name
+  if (kind === 'node') return m.nodes[id]?.name ?? id
+  if (kind === 'connector') {
+    const c = m.connectors[id]
+    return c === undefined ? id : `${m.nodes[c.source]?.name ?? c.source} → ${m.nodes[c.target]?.name ?? c.target}`
+  }
+  if (kind === 'boundary') return m.boundaries[id]?.name ?? id
+  return m.flows[id]?.name ?? id
+}
+
 export function TablesView(): React.JSX.Element {
   const model = useModel()
   const tab = useTables((s) => s.tab)
@@ -56,10 +67,22 @@ export function TablesView(): React.JSX.Element {
   const selection = useStore((s) => s.ui.selection)
   const featureId = useStore((s) => s.ui.featureId)
   const problems = useMemo(() => lintModel(model), [model])
-  const ctx: ColumnCtx = { model, editable, showOnCanvas }
+  // The same columns from render to render: new ones would rebuild every cell, and a half-typed value with it, on
+  // each change to the model. They read the model when they need it.
+  const columns = useMemo(() => {
+    const ctx: ColumnCtx = {
+      get model() {
+        return modelNow()
+      },
+      editable,
+      showOnCanvas,
+    }
+    return { services: serviceColumns(ctx), connectors: connectorColumns(ctx), endpoints: endpointColumns(ctx), data: dataColumns(ctx), changes: changeColumns(ctx), problems: problemColumns(ctx) }
+  }, [editable])
   // The live table of the open tab (the toolbar reads its columns and rows).
-  const [table, setTable] = useState<Table<{ id: string }> | null>(null)
-  const onTable = useCallback(<T,>(t: Table<T>): void => setTable(t as unknown as Table<{ id: string }>), [])
+  // Wrapped: it stays the same object while its rows change, and the toolbar has to follow.
+  const [live, setLive] = useState<{ table: Table<{ id: string }> } | null>(null)
+  const onTable = useCallback(<T,>(t: Table<T>): void => setLive({ table: t as unknown as Table<{ id: string }> }), [])
   const sel = (kind: 'node' | 'connector' | 'boundary', id: string): boolean => selection?.kind === kind && selection.ids.includes(id)
   const selectEntity = (kind: 'node' | 'connector' | 'boundary', id: string): void => select({ kind, ids: [id] })
 
@@ -70,6 +93,7 @@ export function TablesView(): React.JSX.Element {
       endpoints: endpointRows(model),
       data: dataRows(model),
       changes: changeRows(model),
+      problems: problemRows(problems).map((p) => ({ ...p, entityName: entityName(model, p.entity, p.entityId) })),
     }),
     [model, problems],
   )
@@ -92,7 +116,7 @@ export function TablesView(): React.JSX.Element {
         <DataTable
           tab={tab}
           data={rows.services}
-          columns={serviceColumns(ctx)}
+          columns={columns.services}
           isActive={(r) => sel('node', r.id)}
           onRowClick={(r) => selectEntity('node', r.id)}
           onRowDoubleClick={(r, row) => (row.getCanExpand() ? row.toggleExpanded() : showOnCanvas('node', r.id))}
@@ -101,14 +125,14 @@ export function TablesView(): React.JSX.Element {
       )
       break
     case 'connectors':
-      body = <DataTable tab={tab} data={rows.connectors} columns={connectorColumns(ctx)} isActive={(r) => sel('connector', r.id)} onRowClick={(r) => selectEntity('connector', r.id)} onRowDoubleClick={(r) => showOnCanvas('connector', r.id)} onTable={onTable} />
+      body = <DataTable tab={tab} data={rows.connectors} columns={columns.connectors} isActive={(r) => sel('connector', r.id)} onRowClick={(r) => selectEntity('connector', r.id)} onRowDoubleClick={(r) => showOnCanvas('connector', r.id)} onTable={onTable} />
       break
     case 'endpoints':
       body = (
         <DataTable
           tab={tab}
           data={rows.endpoints}
-          columns={endpointColumns(ctx)}
+          columns={columns.endpoints}
           isActive={(r) => sel('node', r.nodeId) && featureId === r.featureId}
           onRowClick={(r) => {
             select({ kind: 'node', ids: [r.nodeId] })
@@ -120,14 +144,14 @@ export function TablesView(): React.JSX.Element {
       )
       break
     case 'data':
-      body = <DataTable tab={tab} data={rows.data} columns={dataColumns(ctx)} isActive={(r) => sel(r.entity, r.entityId)} onRowClick={(r) => selectEntity(r.entity, r.entityId)} onRowDoubleClick={(r) => showOnCanvas(r.entity, r.entityId)} onTable={onTable} />
+      body = <DataTable tab={tab} data={rows.data} columns={columns.data} isActive={(r) => sel(r.entity, r.entityId)} onRowClick={(r) => selectEntity(r.entity, r.entityId)} onRowDoubleClick={(r) => showOnCanvas(r.entity, r.entityId)} onTable={onTable} />
       break
     case 'changes':
       body = (
         <DataTable
           tab={tab}
           data={rows.changes}
-          columns={changeColumns(ctx)}
+          columns={columns.changes}
           isActive={(r) => (r.entity === 'connector' ? sel('connector', r.entityId) : sel('node', r.nodeId ?? r.entityId))}
           onRowClick={(r) => {
             if (r.entity === 'connector') selectEntity('connector', r.entityId)
@@ -142,21 +166,11 @@ export function TablesView(): React.JSX.Element {
       )
       break
     case 'problems': {
-      const name = (k: string, id: string | null): string => {
-        if (id === null) return model.meta.name
-        if (k === 'node') return model.nodes[id]?.name ?? id
-        if (k === 'connector') {
-          const c = model.connectors[id]
-          return c === undefined ? id : `${model.nodes[c.source]?.name ?? c.source} → ${model.nodes[c.target]?.name ?? c.target}`
-        }
-        if (k === 'boundary') return model.boundaries[id]?.name ?? id
-        return model.flows[id]?.name ?? id
-      }
       body = (
         <DataTable
           tab={tab}
-          data={problemRows(problems).map((p) => ({ ...p, entityName: name(p.entity, p.entityId) }))}
-          columns={problemColumns(ctx)}
+          data={rows.problems}
+          columns={columns.problems}
           isActive={(r) => r.entityId !== null && (r.entity === 'node' || r.entity === 'connector' || r.entity === 'boundary') && sel(r.entity, r.entityId)}
           onRowClick={(r) => {
             if (r.entityId !== null && (r.entity === 'node' || r.entity === 'connector' || r.entity === 'boundary')) selectEntity(r.entity, r.entityId)
@@ -193,7 +207,7 @@ export function TablesView(): React.JSX.Element {
           ))}
         </div>
         <span className="flex-1" />
-        {tab !== 'matrix' && <Toolbar tab={tab} table={table} />}
+        {tab !== 'matrix' && <Toolbar tab={tab} table={live?.table ?? null} />}
       </div>
       {tab !== 'matrix' && <BulkBar tab={tab} editable={editable} />}
       <div key={tab} className="flex min-h-0 flex-1 flex-col">

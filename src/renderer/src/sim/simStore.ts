@@ -73,10 +73,12 @@ export function setScenario(patch: Partial<Scenario>): void {
   useSim.setState((s) => ({ scenario: { ...s.scenario, ...patch } }))
 }
 
-let faultSeq = 0
 export function addFault(f: Omit<Fault, 'id' | 'from'> & { from?: number }): void {
-  const fault: Fault = { ...f, id: `f${++faultSeq}`, from: f.from ?? simTime() }
-  setScenario({ faults: [...useSim.getState().scenario.faults, fault] })
+  const faults = useSim.getState().scenario.faults
+  // A loaded scenario brings its own ids.
+  let n = faults.length + 1
+  while (faults.some((x) => x.id === `f${n}`)) n++
+  setScenario({ faults: [...faults, { ...f, id: `f${n}`, from: f.from ?? simTime() }] })
 }
 
 export function endFault(id: string): void {

@@ -3,7 +3,7 @@
 // in a form (or JSON), test against this project, share as a rule pack, or let the AI scan the code for patterns.
 import { cellText } from '../tables/rows.ts'
 import { ChevronRight, Download, FileUp, Plus, ScanSearch, Trash2 } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { RULE_OPS, RULE_TARGETS, RULE_TEMPLATES, RulePackZ, RuleZ, SEVERITIES, ruleProblem, testRule } from '@shared/model/rules.ts'
 import type { Cond, FieldTest, Guideline, Rule, RuleOp, RuleTarget } from '@shared/model/rules.ts'
 import { uniqueId } from '@shared/model/ids.ts'
@@ -216,6 +216,23 @@ export function RulesTab({ readOnly }: { readOnly: boolean }): React.JSX.Element
   )
 }
 
+/** A condition's value, saved on leaving the field when it changed (a list is only read once it is typed out). */
+function ValueInput({ value, list, readOnly, onCommit }: { value: string; list: boolean; readOnly: boolean; onCommit: (v: string) => void }): React.JSX.Element {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  return (
+    <input
+      aria-label="Value"
+      readOnly={readOnly}
+      value={draft}
+      placeholder={list ? 'a, b, c' : 'value'}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => !readOnly && draft !== value && onCommit(draft)}
+      className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-[11px] outline-none focus:border-ring"
+    />
+  )
+}
+
 function RuleForm({ rule, readOnly, onChange }: { rule: Rule; readOnly: boolean; onChange: (r: Rule, key?: string) => void }): React.JSX.Element {
   const model = useModel()
   const [json, setJson] = useState(false)
@@ -382,14 +399,7 @@ function Conditions({
               ))}
             </select>
             {t.op !== 'exists' && t.op !== 'empty' && (
-              <input
-                aria-label="Value"
-                readOnly={readOnly}
-                defaultValue={showValue(t.value)}
-                placeholder={LIST_OPS.has(t.op) ? 'a, b, c' : 'value'}
-                onBlur={(e) => set(i, { ...t, value: parseValue(t.op, e.target.value) })}
-                className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-[11px] outline-none focus:border-ring"
-              />
+              <ValueInput value={showValue(t.value)} list={LIST_OPS.has(t.op)} readOnly={readOnly} onCommit={(v) => set(i, { ...t, value: parseValue(t.op, v) })} />
             )}
             {!readOnly && (
               <button type="button" aria-label="Remove condition" onClick={() => onChange(mode, tests.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-destructive">

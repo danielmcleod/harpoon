@@ -213,18 +213,23 @@ function NotePage({ path }: { path: string }): React.JSX.Element {
   const latest = useRef<NoteDoc | null>(null)
   latest.current = doc
 
+  /** The summary or items were edited here since the last save. */
+  const ownItems = useRef(false)
+  const saving = useRef(0)
   const load = async (): Promise<void> => {
     const r = await invoke('notes.read', { path })
-    if (r.ok) setDoc(r.value)
-    else toast(r.error.message, 'error')
+    if (!r.ok) return toast(r.error.message, 'error')
+    // Typed here meanwhile: keep that, and take only what the AI writes beside it (the next save would undo it).
+    const { summary, items } = r.value.meta
+    setDoc((d) => (d === null || (!dirty.current && saving.current === 0) ? r.value : ownItems.current ? d : { ...d, meta: { ...d.meta, summary, items } }))
   }
   useEffect(() => {
     void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path])
-  // Changed elsewhere (the AI wrote a summary, a task was ticked in Open items): reload unless mid-edit.
+  // Changed elsewhere (the AI wrote a summary, a task was ticked in Open items): reload.
   useEffect(() => {
-    if ((changed.path === path || changed.path === null) && !dirty.current && changed.nonce > 0) void load()
+    if ((changed.path === path || changed.path === null) && changed.nonce > 0) void load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [changed])
   // Save a moment after the last keystroke (and when leaving the note).
@@ -232,10 +237,16 @@ function NotePage({ path }: { path: string }): React.JSX.Element {
     const d = latest.current
     if (d === null || !dirty.current) return
     dirty.current = false
-    void invoke('notes.write', { path: d.path, meta: d.meta, body: d.body }).then((r) => !r.ok && toast(r.error.message, 'error'))
+    ownItems.current = false
+    saving.current++
+    void invoke('notes.write', { path: d.path, meta: d.meta, body: d.body }).then((r) => {
+      saving.current--
+      if (!r.ok) toast(r.error.message, 'error')
+    })
   }
   useEffect(() => () => save(), [])  
   const update = (p: Partial<NoteDoc>): void => {
+    if (p.meta !== undefined && p.meta.items !== latest.current?.meta.items) ownItems.current = true
     setDoc((d) => (d === null ? d : { ...d, ...p }))
     dirty.current = true
     if (timer.current !== null) clearTimeout(timer.current)
@@ -301,7 +312,10 @@ function NotePage({ path }: { path: string }): React.JSX.Element {
             aria-label="Delete note"
             onClick={() => {
               if (!window.confirm(isSeries ? 'Delete this meeting series and all its meetings?' : 'Delete this note?')) return
-              void invoke('notes.delete', { path }).then(() => setUi({ note: null }))
+              // An edit still waiting to be saved would write the note back.
+              if (timer.current !== null) clearTimeout(timer.current)
+              dirty.current = false
+              void invoke('notes.delete', { path }).then((r) => (r.ok ? setUi({ note: null }) : toast(r.error.message, 'error')))
             }}
           />
         )}

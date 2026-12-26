@@ -11,6 +11,8 @@ import type { RendererTarget } from './urls.ts'
 export interface HardeningOptions {
   target: RendererTarget
   openExternal: (url: string) => void
+  /** A link the user clicked goes nowhere (its host is not on the list): say so. */
+  onBlockedLink: (host: string) => void
   log: Pick<Logger, 'warn'>
 }
 
@@ -18,7 +20,10 @@ export function installHardening(o: HardeningOptions): void {
   const outside = (url: string, what: string): void => {
     const ext = allowedExternalUrl(url)
     if (ext !== null) o.openExternal(ext)
-    else o.log.warn(`blocked ${what}`, { url: urlForLog(url) })
+    else {
+      o.log.warn(`blocked ${what}`, { url: urlForLog(url) })
+      o.onBlockedLink(urlForLog(url))
+    }
   }
 
   app.on('web-contents-created', (_e, contents) => {

@@ -1,5 +1,6 @@
 // Floating canvas controls: breadcrumbs when a subgraph is focused, zoom controls, the detail level (Overview folds
 // small parts into the service that uses them), Tidy, the blast-radius banner, and a legend of line styles.
+import { useCanEditDiagram } from '../state/editable.ts'
 import { TimeBar } from '../time/TimeBar.tsx'
 import { Panel, useReactFlow } from '@xyflow/react'
 import { Box, Cable, ChevronRight, Expand, Hexagon, Home, LayoutGrid, Minus, Network, Plus, Shrink, Sparkles, Wand2, X } from 'lucide-react'
@@ -20,7 +21,7 @@ export function CanvasChrome(): React.JSX.Element {
   const model = useModel()
   const focusId = useStore((s) => s.ui.focusId)
   const connectFrom = useStore((s) => s.ui.connectFrom)
-  const editable = useStore((s) => s.ui.mode === 'edit')
+  const editable = useCanEditDiagram()
   const expandedCount = useStore((s) => Object.keys(s.ui.expanded).length)
   // The simulator's transport bar takes the bottom centre: keep the corners compact.
   const sim = useStore((s) => s.ui.mode === 'sim')

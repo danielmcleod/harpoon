@@ -174,7 +174,11 @@ export function SimPanel(): React.JSX.Element {
       <section className="border-b p-3">
         <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">Faults</h3>
         <div className="flex flex-col gap-1.5">
-          <select value={faultType} onChange={(e) => setFaultType(e.target.value as FaultType)} className="h-7 rounded-md border bg-background px-1 text-xs" aria-label="Fault type">
+          <select value={faultType} onChange={(e) => {
+              // Each type has its own kind of target (a node, a connector, a zone, a region).
+              setFaultType(e.target.value as FaultType)
+              setFaultTarget('')
+            }} className="h-7 rounded-md border bg-background px-1 text-xs" aria-label="Fault type">
             {(Object.keys(FAULT_LABEL) as FaultType[]).map((f) => (
               <option key={f} value={f}>
                 {FAULT_LABEL[f]}

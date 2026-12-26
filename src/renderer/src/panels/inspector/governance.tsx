@@ -1,6 +1,6 @@
 // Ownership, data classification, roadmap phase and notes: the controls nodes, connectors and boundaries share.
 import { Eye, Pencil } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { dataClassCatalog, dataScope, phasesInOrder } from '@shared/model/governance.ts'
 import type { ScopeReason } from '@shared/model/governance.ts'
 import type { Op } from '@shared/model/ops.ts'
@@ -40,10 +40,16 @@ export function TeamPicker({
   const nameOf = (id: string | null | undefined): string => (id == null ? '' : (teams.find((t) => t.id === id)?.name ?? id))
   const [draft, setDraft] = useState(nameOf(value))
   useEffect(() => setDraft(nameOf(value)), [value, teams]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Escape leaves the field too, and must not save what was typed.
+  const cancelled = useRef(false)
   const placeholder = inherited != null ? `${nameOf(inherited)} (inherited)` : 'No team'
   if (readOnly) return <span className={cn('text-xs', value === null && 'text-muted-foreground italic')}>{value !== null ? nameOf(value) : placeholder}</span>
 
   const commit = (): void => {
+    if (cancelled.current) {
+      cancelled.current = false
+      return
+    }
     const want = draft.trim()
     if (want === nameOf(value)) return
     if (want === '') return onChange(null, [])
@@ -65,6 +71,7 @@ export function TeamPicker({
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()
           if (e.key === 'Escape') {
+            cancelled.current = true
             setDraft(nameOf(value))
             e.currentTarget.blur()
           }

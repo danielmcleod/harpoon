@@ -73,7 +73,8 @@ export function DataTable<T extends { id: string; subRows?: T[] }>({
     getGroupedRowModel: getGroupedRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
   })
-  useEffect(() => onTable?.(table), [table, onTable])
+  // Again whenever what it holds changes: the table is the same object throughout.
+  useEffect(() => onTable?.(table), [table, data, columns, s, onTable])
 
   const scroller = useRef<HTMLDivElement>(null)
   const rows = table.getRowModel().rows
