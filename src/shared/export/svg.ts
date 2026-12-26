@@ -43,7 +43,15 @@ const LIGHT: Palette = {
   edge: { http: '#1e9db3', rpc: '#7b4bd6', stream: '#c48618', data: '#3b6fd1', other: '#6b7287' },
 }
 
-const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+/** Text for XML, without the characters XML cannot hold at all (control characters, half surrogate pairs). */
+const esc = (s: string): string =>
+  [...s]
+    .filter((ch) => {
+      const c = ch.codePointAt(0) ?? 0
+      return c >= 32 ? c !== 0xfffe && c !== 0xffff && (c < 0xd800 || c > 0xdfff) : c === 9 || c === 10 || c === 13
+    })
+    .join('')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const f1 = (n: number): string => (Math.round(n * 10) / 10).toString()
 
 export function sceneFor(m: Model, v: ExportView): Scene {

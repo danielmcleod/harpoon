@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { lintModel } from '../../src/shared/model/lint.ts'
 import { applyOps } from '../../src/shared/model/ops.ts'
-import { RULE_TEMPLATES, RuleZ, testRule } from '../../src/shared/model/rules.ts'
+import { RULE_TEMPLATES, RuleZ, ruleProblem, testRule } from '../../src/shared/model/rules.ts'
 import type { Rule } from '../../src/shared/model/rules.ts'
+import { patternMatches, patternProblem } from '../../src/shared/model/safe-regex.ts'
 import { sampleOps } from '../../src/shared/model/sample.ts'
 import { ConnectorZ, NodeZ, emptyModel } from '../../src/shared/model/schema.ts'
 
@@ -59,16 +60,20 @@ describe('custom rules', () => {
 })
 
 describe('rule regexes', () => {
-  it('refuses patterns that can backtrack forever, and long ones', async () => {
-    const { unsafePattern } = await import('../../src/shared/model/rules.ts')
-    expect(unsafePattern('^(a+)+$')).not.toBeNull()
-    expect(unsafePattern('(a|aa)*')).not.toBeNull()
-    expect(unsafePattern('x'.repeat(201))).not.toBeNull()
-    expect(unsafePattern('dlq|dead')).toBeNull()
-    const { ruleProblem, testRule } = await import('../../src/shared/model/rules.ts')
-    const evil = RuleZ.parse({ id: 'r', name: 'r', target: 'node', require: { field: 'name', op: 'matches', value: '^(a+)+$' } })
-    expect(ruleProblem(evil)).toContain('repeats')
-    // Still opens and evaluates (as "no match") without hanging.
-    expect(testRule(sample(), evil).violations.length).toBeGreaterThan(0)
+  it('answers patterns that would backtrack forever, and refuses what it cannot match in bounded time', () => {
+    for (const p of ['^(a+)+$', '(a|aa)*$', '.*.*.*.*x', '(a?a?)*b']) {
+      expect(patternProblem(p)).toBeNull()
+      expect(patternMatches(p, `${'a'.repeat(999)}!`)).toBe(p === '(a|aa)*$')
+    }
+    expect(patternMatches('^[a-z]+(-[a-z0-9]+)*$', 'Billing-API-2')).toBe(true)
+    expect(patternMatches('\\bdlq\\b|dead', 'orders dlq')).toBe(true)
+    expect(patternProblem('x'.repeat(201))).not.toBeNull()
+    expect(patternProblem('(')).not.toBeNull()
+    expect(patternProblem('((a{50}){50}){50}')).toContain('repeats')
+
+    const bad = RuleZ.parse({ id: 'r', name: 'r', target: 'node', require: { field: 'name', op: 'matches', value: '^(?!a)' } })
+    expect(ruleProblem(bad)).toContain('look-around')
+    // Still opens and evaluates (as "no match").
+    expect(testRule(sample(), bad).violations.length).toBeGreaterThan(0)
   })
 })

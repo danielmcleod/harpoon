@@ -51,13 +51,14 @@ const TRIAL_TICKS = 120
 const SETTLE_TICKS = 20
 
 /** Run at steady load; the first failing frame of the settled stretch, or null when it holds. */
-function trial(m: Model, multiplier: number, healthy: readonly string[]): Frame | null {
+function* trial(m: Model, multiplier: number, healthy: readonly string[]): Generator<void, Frame | null> {
   const sim = new Simulator(m)
   const sc = { multiplier, profile: 'constant' as const, faults: [], healthy: [...healthy] }
   let bad: Frame | null = null
   for (let i = 0; i < TRIAL_TICKS; i++) {
     const f = sim.step(sc)
     if (i >= TRIAL_TICKS - SETTLE_TICKS && bad === null && hasFailure(f)) bad = f
+    yield
   }
   return bad
 }
@@ -85,20 +86,29 @@ function flowsThrough(m: Model, roots: readonly RootCause[]): string[] {
 
 /** The multiplier the architecture holds at steady load with no faults (nodes forced healthy stay healthy). */
 export function headroom(m: Model, healthy: readonly string[] = []): Headroom {
+  const work = headroomSteps(m, healthy)
+  for (;;) {
+    const r = work.next()
+    if (r.done === true) return r.value
+  }
+}
+
+/** The same in small steps, for a caller that has other things to do in between (a big model takes seconds). */
+export function* headroomSteps(m: Model, healthy: readonly string[] = []): Generator<void, Headroom> {
   const done = (limit: number | null, f: Frame | null): Headroom => {
     const roots = f === null ? [] : failureReport(m, f).roots.filter((r) => r.health === 'bad')
     return { limit, roots, flows: flowsThrough(m, roots) }
   }
-  const low = trial(m, HEADROOM_MIN, healthy)
+  const low = yield* trial(m, HEADROOM_MIN, healthy)
   if (low !== null) return done(0, low)
-  let high = trial(m, HEADROOM_MAX, healthy)
+  let high = yield* trial(m, HEADROOM_MAX, healthy)
   if (high === null) return done(null, null)
   // Binary search in log space: lo holds, hi fails.
   let lo = HEADROOM_MIN
   let hi = HEADROOM_MAX
   for (let i = 0; i < 10; i++) {
     const mid = Math.sqrt(lo * hi)
-    const f = trial(m, mid, healthy)
+    const f = yield* trial(m, mid, healthy)
     if (f === null) lo = mid
     else {
       hi = mid

@@ -82,7 +82,8 @@ export function dataScope(m: Model): Map<string, Map<string, ScopeReason>> {
 
 /** A channel counts as encrypted when it names an encryption, or its protocol or auth (mTLS) implies TLS. */
 export function channelEncrypted(ch: Channel): boolean {
-  if (ch.encryption !== null && !/^(none|plain|no)$/i.test(ch.encryption.trim())) return true
+  const named = ch.encryption?.trim() ?? ''
+  if (named !== '' && !/^(none|no|not|non|n\/?a|without|false|off|disabled|tbd)\b|^[?-]+$|^(un|plain|clear)/i.test(named)) return true
   return /https|tls|wss|sftp|ssh|ftps|smtps|imaps|ldaps|mtls|amqps|grpcs/i.test(`${ch.protocol} ${ch.transport ?? ''} ${ch.auth ?? ''}`)
 }
 

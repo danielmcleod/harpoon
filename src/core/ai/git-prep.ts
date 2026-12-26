@@ -1,6 +1,7 @@
 // Git before an Implement run, as Settings → AI → Implementing says: follow the repository's own instructions (the
 // default: Harpoon runs no git), create a branch first, work in a separate worktree, or work in place. Only plain
 // `git` commands through the project's process helper; nothing is ever pushed.
+import { localDay } from '../../shared/dates.ts'
 import { basename, dirname, join } from 'node:path'
 import type { GitPolicy } from '../../shared/ipc.ts'
 import { HarpoonError } from '../errors.ts'
@@ -25,7 +26,7 @@ export function slugify(title: string): string {
 /** The template with `{slug}` and `{date}` (yyyy-mm-dd) filled in. */
 export function branchName(template: string, slug: string, now = new Date()): string {
   const t = template.trim() === '' ? DEFAULT_BRANCH_TEMPLATE : template.trim()
-  return t.replaceAll('{slug}', slug).replaceAll('{date}', now.toISOString().slice(0, 10))
+  return t.replaceAll('{slug}', slug).replaceAll('{date}', localDay(now))
 }
 
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {

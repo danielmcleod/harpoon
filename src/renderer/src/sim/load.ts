@@ -3,7 +3,7 @@
 // and set of forced-healthy nodes).
 import { useEffect, useState } from 'react'
 import { profileFactor } from '@shared/sim/engine.ts'
-import { baseLoad, headroom } from '@shared/sim/headroom.ts'
+import { baseLoad, headroomSteps } from '@shared/sim/headroom.ts'
 import type { Headroom } from '@shared/sim/headroom.ts'
 import type { Model } from '@shared/model/schema.ts'
 import { setScenario, simTime, useSim } from './simStore.ts'
@@ -49,13 +49,24 @@ export function useHeadroom(model: Model | undefined): Headroom | null {
   const [, bump] = useState(0)
   useEffect(() => {
     if (model === undefined || cached !== undefined) return
-    // Off the render: a big model takes a moment.
-    const t = setTimeout(() => {
-      const per = cache.get(model) ?? new Map<string, Headroom>()
-      per.set(key, headroom(model, healthy))
-      cache.set(model, per)
-      bump((n) => n + 1)
-    }, 150)
+    // A big model takes seconds: work in short slices, so the window keeps answering.
+    const work = headroomSteps(model, healthy)
+    const slice = (): void => {
+      const until = performance.now() + 8
+      for (;;) {
+        const r = work.next()
+        if (r.done === true) {
+          const per = cache.get(model) ?? new Map<string, Headroom>()
+          per.set(key, r.value)
+          cache.set(model, per)
+          bump((n) => n + 1)
+          return
+        }
+        if (performance.now() > until) break
+      }
+      t = setTimeout(slice, 0)
+    }
+    let t = setTimeout(slice, 150)
     return () => clearTimeout(t)
   }, [model, key, cached, healthy])
   return cached ?? null

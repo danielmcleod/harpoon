@@ -13,6 +13,7 @@ import { AI_MODES, AI_VENDORS, EFFORTS } from '../../shared/ipc.ts'
 import type { Proposal } from '../../shared/ipc.ts'
 import { OpZ, parseOps } from '../../shared/model/ops.ts'
 import type { Op } from '../../shared/model/ops.ts'
+import type { Model } from '../../shared/model/schema.ts'
 
 const ProposalFileZ = z.object({
   id: z.string(),
@@ -50,7 +51,36 @@ async function readProposal(file: string): Promise<Proposal> {
   return { ...p, ops: parseOps(p.ops) }
 }
 
-/** Mark everything a batch adds as planned (accept-as-planned keeps a roadmap layer visible). */
+/**
+ * The ops without what only makes sense when `kept` nodes and connectors go: a removal also takes its node out of zones and
+ * its connector out of flows, as separate ops. Kept after all (unticked, or only deprecated), they stay in both.
+ */
+export function keepReferences(m: Model, ops: readonly Op[], kept: { nodes: ReadonlySet<string>; connectors: ReadonlySet<string> }): Op[] {
+  if (kept.nodes.size === 0 && kept.connectors.size === 0) return [...ops]
+  // Puts the kept items `next` dropped back after the item they followed.
+  const restore = <T>(prev: readonly T[], next: readonly T[], isKept: (x: T) => boolean, same: (a: T, b: T) => boolean): T[] => {
+    const out = [...next]
+    prev.forEach((x, i) => {
+      if (!isKept(x) || next.some((y) => same(x, y))) return
+      let at = 0
+      for (let k = i - 1; k >= 0 && at === 0; k--) at = out.findIndex((y) => same(prev[k] as T, y)) + 1
+      out.splice(at, 0, x)
+    })
+    return out
+  }
+  return ops.map((o): Op => {
+    if (o.op === 'updateBoundary' && o.patch.nodeIds !== undefined) {
+      const nodeIds = restore(m.boundaries[o.id]?.nodeIds ?? [], o.patch.nodeIds, (x) => kept.nodes.has(x), (a, b) => a === b)
+      return { ...o, patch: { ...o.patch, nodeIds } }
+    }
+    if (o.op === 'updateFlow' && o.patch.steps !== undefined) {
+      const steps = restore(m.flows[o.id]?.steps ?? [], o.patch.steps, (x) => kept.connectors.has(x.connectorId), (a, b) => a.connectorId === b.connectorId && a.direction === b.direction)
+      return { ...o, patch: { ...o.patch, steps } }
+    }
+    return o
+  })
+}
+
 /** New things become planned (and land in `phase`, when given); removals become deprecations in that phase. */
 export function asPlanned(ops: readonly Op[], phase: string | null = null): Op[] {
   const ph = phase === null ? {} : { phase }
@@ -155,9 +185,19 @@ export class ProposalStore {
     if (p === undefined) throw new HarpoonError('NOT_FOUND', 'That proposal no longer exists.')
     if (p.status !== 'pending') throw new HarpoonError('CONFLICT', `That proposal was already ${p.status}.`)
     let ops = opIndexes === undefined ? p.ops : opIndexes.map((i) => p.ops[i]).filter((o): o is Op => o !== undefined)
-    if (planned) ops = asPlanned(ops, phase)
     if (ops.length === 0) throw new HarpoonError('VALIDATION', 'Nothing selected to accept.')
-    const r = this.#projects.require().apply(ops, { label: `AI: ${p.title}`, source: 'ai' })
+    const project = this.#projects.require()
+    // What the proposal removes and this accept does not: left out, or only marked deprecated.
+    const going = new Set(planned ? [] : ops)
+    const kept = { nodes: new Set<string>(), connectors: new Set<string>() }
+    for (const o of p.ops) {
+      if (going.has(o)) continue
+      if (o.op === 'removeNode') kept.nodes.add(o.id)
+      else if (o.op === 'removeConnector') kept.connectors.add(o.id)
+    }
+    ops = keepReferences(project.model, ops, kept)
+    if (planned) ops = asPlanned(ops, phase)
+    const r = project.apply(ops, { label: `AI: ${p.title}`, source: 'ai' })
     await this.put({ ...p, status: 'accepted' })
     return r
   }

@@ -2,6 +2,7 @@
 // the project folder with Harpoon's MCP server attached (a fresh route and token per run); the agent stages changes
 // into the run's draft through the tools; when a pass ends with changes, they become a proposal for review.
 // Follow-up messages resume the same CLI session against the same draft.
+import { localDay } from '../../shared/dates.ts'
 import { withoutNotes } from '../../shared/model/governance.ts'
 import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -1022,7 +1023,7 @@ The user adds: `
           notes = (await Promise.all(paths.map((p) => readNote(root, p).catch(() => null)))).filter((d): d is NoteDoc => d !== null)
         }
         const model = this.#modelOf(s)
-        const sections = notionSections({ model: pub.notion.includeNotes ? model : withoutNotes(model), decisions, notes, diagram: null, bundle: null, date: new Date().toISOString().slice(0, 10) })
+        const sections = notionSections({ model: pub.notion.includeNotes ? model : withoutNotes(model), decisions, notes, diagram: null, bundle: null, date: localDay() })
         return { targetPage: pub.notion.pageUrl, sections: sections.map((x) => ({ ...x, pageId: pub.notion.pages[x.key] ?? null })), lastPublish: pub.notion.log[0] ?? null }
       },
       onRecordPublish: (pages, summary) => {
@@ -1544,7 +1545,7 @@ The user adds: `
       number,
       title: dd.title,
       status: prev?.status ?? (set?.chosen != null ? 'accepted' : 'proposed'),
-      date: prev?.date ?? new Date().toISOString().slice(0, 10),
+      date: prev?.date ?? localDay(),
       deciders: dd.deciders.length > 0 ? dd.deciders : (prev?.deciders ?? []),
       implementationPlan: prev?.implementationPlan ?? '',
       context: dd.context,
@@ -1580,7 +1581,7 @@ The user adds: `
     const root = s.cwd
     if (s.note.agenda !== undefined) {
       const seriesId = path.split('/')[0] ?? ''
-      const date = new Date().toISOString().slice(0, 10)
+      const date = localDay()
       const body = `## Agenda\n${s.note.agenda.trim()}\n\n${MEETING_TEMPLATE.replace(/## Agenda\n- \n\n/, '')}`
       v.notePath = await createEntry(root, seriesId, { date, body, title: 'Next meeting' })
       this.#o.bus.emit({ kind: 'notes', path: null })

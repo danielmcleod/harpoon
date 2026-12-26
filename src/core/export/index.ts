@@ -21,8 +21,14 @@ export function renderExport(full: Model, format: ExportFormat, view: ExportView
       return { filename: 'harpoon-project.schema.json', content: projectJsonSchema(), mime: 'application/schema+json' }
     case 'mermaid':
       return { filename: `${base}.mmd`, content: mermaidFlowchart(m), mime: 'text/plain' }
-    case 'mermaid-sequence':
-      return { filename: `${base}-flows.mmd`, content: mermaidSequences(m), mime: 'text/plain' }
+    case 'mermaid-sequence': {
+      const content = mermaidSequences(m)
+      const flows = content.trim().split('\n\n')
+      if (flows.length < 2) return { filename: `${base}-flows.mmd`, content, mime: 'text/plain' }
+      // A Mermaid file holds one diagram: several flows go in a Markdown page, which Mermaid's tools read as well.
+      const pages = flows.map((f) => `## ${f.split('\n')[0]?.replace(/^%% /, '') ?? ''}\n\n\`\`\`mermaid\n${f}\n\`\`\`\n`)
+      return { filename: `${base}-flows.md`, content: pages.join('\n'), mime: 'text/markdown' }
+    }
     case 'plantuml':
       return { filename: `${base}.puml`, content: plantUml(m), mime: 'text/plain' }
     case 'drawio':

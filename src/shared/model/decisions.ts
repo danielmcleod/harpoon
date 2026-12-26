@@ -1,10 +1,11 @@
 // Decision records drafted from a comparison: the chosen option's summary and trade-offs, the others with why not,
 // and what it concerns. A starting point the team edits (or the AI rewrites).
+import { localDay } from '../dates.ts'
 import type { DecisionRecord, Proposal, SolutionSet } from '../ipc.ts'
 import { touchedIds } from './ops.ts'
 import type { Model } from './schema.ts'
 
-const today = (): string => new Date().toISOString().slice(0, 10)
+const today = (): string => localDay()
 
 const bullets = (xs: readonly string[]): string => xs.map((x) => `- ${x}`).join('\n')
 

@@ -10,6 +10,7 @@
 import { z } from 'zod'
 import { channelEncrypted, connectorDataClasses, dataScope, effectiveTeam } from './governance.ts'
 import { ancestorsOf, childrenOf } from './queries.ts'
+import { patternMatches, patternProblem } from './safe-regex.ts'
 import type { HxBoundary, HxConnector, HxNode, Model } from './schema.ts'
 
 export const RULE_OPS = ['eq', 'ne', 'in', 'notIn', 'includes', 'excludes', 'exists', 'empty', 'matches', 'gt', 'lt'] as const
@@ -41,60 +42,18 @@ export type Cond =
   /** Connectors: its two ends are in different boundaries, or one is external. */
   | { crossesBoundary: boolean }
 
-/**
- * Rule regexes come from shared projects and from the AI, and run on the main thread: short patterns only, and none
- * of the nested-repetition shapes that backtrack exponentially (`(a+)+`, `(a*)*`, `(a|aa)+`), however deep the
- * repeated part is wrapped in more groups (`((a+))+`, `((a|aa))+`).
- */
-export function unsafePattern(p: string): string | null {
-  if (p.length > 200) return 'is longer than 200 characters'
-  // One entry per open group (the first is the pattern itself): does it hold a repetition or alternatives, at any depth?
-  const open: { repeats: boolean; alternatives: boolean }[] = [{ repeats: false, alternatives: false }]
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i]
-    const top = open[open.length - 1]
-    if (top === undefined) break
-    if (ch === '\\') i++
-    else if (ch === '[') {
-      // A character class: nothing in it repeats or groups.
-      for (i++; i < p.length && p[i] !== ']'; i++) if (p[i] === '\\') i++
-    } else if (ch === '(') open.push({ repeats: false, alternatives: false })
-    else if (ch === '|') top.alternatives = true
-    else if (ch === '*' || ch === '+' || ch === '{') top.repeats = true
-    else if (ch === ')' && open.length > 1) {
-      open.pop()
-      const outer = open[open.length - 1]
-      const next = p[i + 1]
-      const repeated = next === '*' || next === '+' || next === '{'
-      if (repeated && top.repeats) return 'repeats a group that itself repeats'
-      if (repeated && top.alternatives) return 'repeats a group of alternatives'
-      if (outer !== undefined) {
-        outer.repeats ||= top.repeats
-        outer.alternatives ||= top.alternatives
-      }
-    }
-  }
-  if (/\\[1-9]/.test(p)) return 'uses back-references'
-  try {
-    new RegExp(p)
-  } catch {
-    return 'is not a valid regular expression'
-  }
-  return null
-}
-
 const FieldTestZ = z.object({ field: z.string().min(1).max(100), op: z.enum(RULE_OPS), value: z.unknown().optional() })
 
 /**
- * The first unsafe "matches" pattern in a rule, as a message (null: none). Checked where rules come in (the AI, the
- * JSON editor, rule packs); evaluation skips unsafe patterns too, so an old or hand-edited project file cannot hang
- * the app, and it still opens.
+ * The first unusable "matches" pattern in a rule, as a message (null: none). Checked where rules come in (the AI, the
+ * JSON editor, rule packs); in an old or hand-edited project file such a pattern
+ * matches nothing, and the project still opens.
  */
 export function ruleProblem(r: { where: Cond | null; require: Cond }): string | null {
   const walk = (c: Cond | null | undefined): string | null => {
     if (c === null || c === undefined) return null
     if ('field' in c) {
-      const bad = c.op === 'matches' ? unsafePattern(String(c.value)) : null
+      const bad = c.op === 'matches' ? patternProblem(String(c.value)) : null
       return bad === null ? null : `The pattern for ${c.field} ${bad}.`
     }
     if ('all' in c) return c.all.map(walk).find((x) => x !== null) ?? null
@@ -250,12 +209,7 @@ function test(c: Ctx, e: Entity, t: FieldTest): boolean {
       return isEmpty(v)
     case 'matches':
       // Checked again here: a rule can reach evaluation without passing the schema (an old file, a test).
-      if (typeof v !== 'string' || unsafePattern(String(t.value)) !== null) return false
-      try {
-        return new RegExp(String(t.value), 'i').test(v.slice(0, 1000))
-      } catch {
-        return false
-      }
+      return typeof v === 'string' && patternMatches(String(t.value), v.slice(0, 1000))
     case 'gt':
       return typeof v === 'number' && v > Number(t.value)
     case 'lt':
