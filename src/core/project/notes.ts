@@ -19,7 +19,7 @@ const NoteItemZ = z.object({
   done: z.boolean().default(false),
 })
 const FrontZ = z.object({
-  title: z.string().max(300).catch('Untitled'),
+  title: z.union([z.string(), z.number().transform(String)]).pipe(z.string().max(300)).catch('Untitled'),
   date: z.string().max(20).nullable().catch(null).default(null),
   attendees: z.array(z.string().max(200)).max(100).catch([]).default([]),
   summary: z.string().max(20_000).catch('').default(''),
@@ -37,30 +37,49 @@ export function safeNotePath(path: string): string {
   return p
 }
 
-export function parseNote(text: string): { meta: NoteFrontMatter; body: string } {
+type Yaml = Record<string, unknown>
+
+/** The note's front matter as written (null: it has none that can be read) and the text after it. */
+function splitNote(text: string): { front: Yaml | null; body: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text)
-  let raw: unknown = {}
-  if (m !== null) {
-    try {
-      raw = parse(m[1] ?? '') ?? {}
-    } catch {
-      raw = {}
-    }
+  if (m === null) return { front: null, body: text }
+  let raw: unknown
+  try {
+    raw = parse(m[1] ?? '') ?? {}
+  } catch {
+    raw = null
   }
-  // Two `---` rules around plain text are not front matter: the text is the note's, and stays in it.
-  const front = m !== null && typeof raw === 'object' && raw !== null && !Array.isArray(raw)
-  const meta = FrontZ.parse(front ? raw : {})
-  return { meta, body: m === null || !front ? text : text.slice(m[0].length).replace(/^\r?\n/, '') }
+  // Broken YAML, or two `---` rules around plain text: the text is the note's, and stays in it.
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { front: null, body: text }
+  return { front: raw as Yaml, body: text.slice(m[0].length).replace(/^\r?\n/, '') }
 }
 
-export function serializeNote(meta: NoteFrontMatter, body: string): string {
-  // Only what is set, so hand-written notes stay tidy.
+export function parseNote(text: string): { meta: NoteFrontMatter; body: string } {
+  const { front, body } = splitNote(text)
+  return { meta: FrontZ.parse(front ?? {}), body }
+}
+
+/** Only what is set, so hand-written notes stay tidy. */
+function frontOf(meta: NoteFrontMatter): Yaml {
   const fm: Record<string, unknown> = { title: meta.title }
   if (meta.date !== null) fm['date'] = meta.date
   if (meta.cadence !== null) fm['cadence'] = meta.cadence
   if (meta.attendees.length > 0) fm['attendees'] = meta.attendees
   if (meta.summary.trim() !== '') fm['summary'] = meta.summary
   if (meta.items.length > 0) fm['items'] = meta.items
+  return fm
+}
+
+/** What a note's front matter holds that Harpoon does not read (its own keys, a value of another shape): saving keeps it. */
+export function foreignFront(text: string): Yaml {
+  const { front } = splitNote(text)
+  if (front === null) return {}
+  const read = frontOf(FrontZ.parse(front))
+  return Object.fromEntries(Object.entries(front).filter(([k]) => !Object.hasOwn(read, k)))
+}
+
+export function serializeNote(meta: NoteFrontMatter, body: string, foreign: Yaml = {}): string {
+  const fm = { ...foreign, ...frontOf(meta) }
   return `---\n${stringify(fm, { lineWidth: 0 }).trimEnd()}\n---\n\n${body.replace(/^\n+/, '')}`
 }
 
@@ -135,7 +154,8 @@ async function writeDoc(root: string, path: string, meta: NoteFrontMatter, body:
   await assertNoLinks(root, safeNotePath(path))
   await mkdir(dirname(file), { recursive: true })
   await assertNoLinks(root, safeNotePath(path))
-  await writeFileAtomic(file, serializeNote(meta, body), { mode: 0o644 })
+  const before = await readFile(file, 'utf8').catch(() => '')
+  await writeFileAtomic(file, serializeNote(meta, body, foreignFront(before)), { mode: 0o644 })
 }
 
 export async function writeNote(root: string, path: string, meta: NoteFrontMatter, body: string): Promise<void> {

@@ -88,3 +88,14 @@ it('Codex: a follow-up turn that dies does not end as the earlier answer', () =>
   expect(events.some((e) => e.type === 'done')).toBe(false)
   expect(events.some((e) => e.type === 'error')).toBe(true)
 })
+
+it('does not start the wait for a follow-up turn that is already running', () => {
+  const n = new ClaudeNormalizer({ route: 'edit', askTimeoutMs: 1000 })
+  const tasks = (...ids: string[]): string => JSON.stringify({ ...frames.started, tasks: ids.map((id) => ({ task_id: id, description: id })) })
+  n.line(tasks('a', 'b'))
+  n.line(JSON.stringify(frames.answer))
+  n.line(tasks('b'))
+  n.line(JSON.stringify({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start' } }))
+  expect(n.line(tasks()).drained).toBeUndefined()
+  expect(n.line(JSON.stringify(frames.followUp)).events.some((e) => e.type === 'done')).toBe(true)
+})

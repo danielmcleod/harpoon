@@ -1,11 +1,22 @@
 // The one way Harpoon runs git. The program is found on PATH and started by its full path: given only a name, Windows
-// looks in the folder git is asked about first, so a repository holding its own `git.exe` would run it. Settings in a
-// repository's own config that make git start other programs for a plain read are switched off.
+// looks in the folder git is asked about first, so a repository holding its own `git.exe` would run it.
+//
+// A cloned or unpacked folder is not trusted, and its git config can name programs to run. What a plain read could be
+// made to start is switched off: the file watcher, signature checks, hooks, and fetching an object that is missing (its
+// ssh command). A bare repository inside another one's files is not used at all: a clone can carry one, config and all.
+// Harpoon's own git never needs the network. Content filters stay on: git-lfs and git-crypt need them, and they only
+// run when the user starts an Implement run in the repository.
 import { findOnPath } from './resolve-cli.ts'
 import { resolvePathEnv } from './path-env.ts'
 import { execCapture } from './spawn.ts'
 
-const SAFE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false'] as const
+const SAFE_CONFIG = ['core.fsmonitor=false', 'log.showSignature=false', 'core.hooksPath=/dev/null', 'safe.bareRepository=explicit'].flatMap((c) => ['-c', c])
+/** The second line is for git before 2.45, which does not know the first. */
+const SAFE_ENV = {
+  GIT_NO_LAZY_FETCH: '1',
+  GIT_ALLOW_PROTOCOL: 'none',
+  GIT_TERMINAL_PROMPT: '0',
+}
 
 export interface GitResult {
   ok: boolean
@@ -22,7 +33,7 @@ export async function runGit(cwd: string, args: readonly string[], o: { timeoutM
   if (exe === undefined) return { ok: false, out: '', err: 'git was not found on PATH', missing: true }
   const r = await execCapture(exe, [...SAFE_CONFIG, ...args], {
     cwd,
-    env: { ...process.env, PATH: env.path, GIT_TERMINAL_PROMPT: '0' },
+    env: { ...process.env, PATH: env.path, ...SAFE_ENV },
     timeoutMs: o.timeoutMs ?? 60_000,
     killTree: true,
   })

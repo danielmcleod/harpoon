@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { lintModel } from '../../src/shared/model/lint.ts'
 import { applyOps } from '../../src/shared/model/ops.ts'
-import { RULE_TEMPLATES, RuleZ, ruleProblem, testRule } from '../../src/shared/model/rules.ts'
+import { RULE_TEMPLATES, RuleZ, evaluateRules, ruleProblem, testRule } from '../../src/shared/model/rules.ts'
 import type { Rule } from '../../src/shared/model/rules.ts'
 import { patternMatches, patternProblem } from '../../src/shared/model/safe-regex.ts'
 import { sampleOps } from '../../src/shared/model/sample.ts'
@@ -73,7 +73,21 @@ describe('rule regexes', () => {
 
     const bad = RuleZ.parse({ id: 'r', name: 'r', target: 'node', require: { field: 'name', op: 'matches', value: '^(?!a)' } })
     expect(ruleProblem(bad)).toContain('look-around')
-    // Still opens and evaluates (as "no match").
-    expect(testRule(sample(), bad).violations.length).toBeGreaterThan(0)
+    // Still opens; the rule is reported as not checked rather than failing (or passing) everything.
+    const m = applyOps(sample(), [{ op: 'updateMeta', patch: { rules: [bad] } }]).model
+    expect(testRule(m, bad).violations).toEqual([])
+    expect(lintModel(m).some((p) => p.code === 'rule-unchecked' && p.message.includes('look-around'))).toBe(true)
   })
+})
+
+it('neither hangs on nor silently passes a rule it cannot check', () => {
+  const t0 = performance.now()
+  expect(patternProblem('((((){600}){600}){600}){600}')).toContain('repeats too much')
+  const nodes = Array.from({ length: 40 }, (_, i) => NodeZ.parse({ id: `n${i}`, name: `N${i}`, kind: 'service', description: 'a'.repeat(990) + String(i) }))
+  const { model } = applyOps(emptyModel({ id: 'p', name: 'P' }), nodes.map((node) => ({ op: 'addNode' as const, node, at: null })))
+  const rule = (id: string, value: string) => ({ id, name: id, description: '', severity: 'warn' as const, enabled: true, target: 'node' as const, where: null, require: { field: 'description', op: 'matches' as const, value }, message: '' })
+  const r = evaluateRules(model, [rule('ahead', '^(?!legacy)'), rule('fine', '^a'), rule('slow', '(\\w?){299}x')])
+  expect(r.unchecked.map((u) => u.rule.id)).toEqual(['ahead', 'slow'])
+  expect(r.hits).toEqual([])
+  expect(performance.now() - t0).toBeLessThan(5000)
 })

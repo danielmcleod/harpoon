@@ -7,6 +7,7 @@ import { applyOps } from '@shared/model/ops.ts'
 import type { Op } from '@shared/model/ops.ts'
 import type { Model } from '@shared/model/schema.ts'
 import { useStore } from '../state/store.ts'
+import type { AiState } from '../state/store.ts'
 
 export interface ReviewView {
   model: Model
@@ -62,6 +63,17 @@ export function reviewModel(base: Model, ops: readonly Op[]): ReviewView {
   return { ...keepRemoved(base, after), ops: [...ops], skipped }
 }
 
+/** The changes under review that the diagram draws; null when it shows none (a conversation without any is still "under review"). */
+export function reviewedOps(ai: Pick<AiState, 'review' | 'proposals' | 'drafts' | 'excluded'>): Op[] | null {
+  if (ai.review === null) return null
+  let ops: Op[] | undefined
+  if (ai.review.kind === 'proposal') {
+    const p = ai.proposals[ai.review.id]
+    if (p?.status === 'pending') ops = p.ops.filter((_, i) => ai.excluded[i] !== true)
+  } else ops = ai.drafts[ai.review.runId]
+  return ops === undefined || ops.length === 0 ? null : ops
+}
+
 export function useReview(): ReviewView | null {
   const base = useStore((s) => s.project?.model)
   const review = useStore((s) => s.ai.review)
@@ -69,14 +81,8 @@ export function useReview(): ReviewView | null {
   const drafts = useStore((s) => s.ai.drafts)
   const excluded = useStore((s) => s.ai.excluded)
   return useMemo(() => {
-    if (base === undefined || review === null) return null
-    let ops: Op[] | undefined
-    if (review.kind === 'proposal') {
-      const p = proposals[review.id]
-      if (p === undefined || p.status !== 'pending') return null
-      ops = p.ops.filter((_, i) => excluded[i] !== true)
-    } else ops = drafts[review.runId]
-    if (ops === undefined || ops.length === 0) return null
-    return reviewModel(base, ops)
+    if (base === undefined) return null
+    const ops = reviewedOps({ review, proposals, drafts, excluded })
+    return ops === null ? null : reviewModel(base, ops)
   }, [base, review, proposals, drafts, excluded])
 }

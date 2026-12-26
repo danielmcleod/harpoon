@@ -198,6 +198,10 @@ describe('review fixes: model and exports', () => {
     const kept = applyOps(base, keepReferences(base, ops, { nodes: new Set(['old']), connectors: new Set(['c1']) })).model
     expect(kept.boundaries['pci']?.nodeIds).toEqual(['old', 'db'])
     expect(kept.flows['pay']?.steps.map((s) => s.connectorId)).toEqual(['c1', 'c2'])
+
+    // A zone inside a node that stays is kept with it.
+    const zoned = build([node('old'), { op: 'addBoundary', boundary: { id: 'inner', name: 'Inner', parentId: 'old', type: 'vpc', description: '', notes: '', team: null, dataClasses: [], nodeIds: [] } }])
+    expect(keepReferences(zoned, [{ op: 'removeBoundary', id: 'inner' }], { nodes: new Set(['old']), connectors: new Set() })).toEqual([])
   })
 
   it('does not call a channel encrypted when it says it is not', () => {

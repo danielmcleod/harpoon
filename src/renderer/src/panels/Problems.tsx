@@ -9,7 +9,7 @@ import { Button } from '../components/ui/Button.tsx'
 import { cn } from '../lib/cn.ts'
 import { isViewer } from '../lib/viewer.ts'
 import { edit, select, setMode, toast } from '../state/actions.ts'
-import { setUi, useStore } from '../state/store.ts'
+import { setUi } from '../state/store.ts'
 import { useModel } from '../canvas/useScene.ts'
 import { reveal } from './ArchitectureTree.tsx'
 import { problemsAbout, resolveAll, resolveWithAi } from '../ai/resolve.ts'
@@ -30,10 +30,10 @@ export function useProblems(): ReturnType<typeof lintModel> {
 /** A stable key for a problem (ticks survive edits that leave it in place). */
 export const problemKey = (p: Problem): string => `${p.code}|${p.nodeId ?? ''}|${p.connectorId ?? ''}|${p.boundaryId ?? ''}|${p.flowId ?? ''}|${p.message}`
 
-export function Problems(): React.JSX.Element {
+export function Problems({ readOnly }: { readOnly: boolean }): React.JSX.Element {
   const model = useModel()
   const problems = useProblems()
-  const editable = useStore((s) => s.ui.mode === 'edit')
+  const editable = !readOnly
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   if (problems.length === 0) return <p className="text-xs text-muted-foreground">No problems found.</p>
   const chosen = problems.filter((p) => ticked.has(problemKey(p)))

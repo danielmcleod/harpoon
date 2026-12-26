@@ -243,6 +243,7 @@ function RuleForm({ rule, readOnly, onChange }: { rule: Rule; readOnly: boolean;
   const where = flat(rule.where)
   const req = flat(rule.require)
   const formable = where !== null && req !== null
+  const problem = ruleProblem(rule)
   const entityName = (id: string): string => {
     const n = model.nodes[id]
     if (n !== undefined) return n.name
@@ -321,6 +322,7 @@ function RuleForm({ rule, readOnly, onChange }: { rule: Rule; readOnly: boolean;
           </button>
         )}
       </div>
+      {problem !== null && <p className="text-[11px] text-destructive">This rule is not checked. {problem}</p>}
 
       <div className="grid grid-cols-[90px_1fr] items-center gap-2">
         <span className="text-muted-foreground">Message</span>

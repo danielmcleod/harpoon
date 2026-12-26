@@ -356,6 +356,8 @@ export function completeConnect(target: string): boolean {
   if (from === null || m === undefined) return false
   if (from === target) return false
   setUi({ connectFrom: null })
+  // A proposal or an earlier state came up meanwhile: the connector would go on the diagram behind it.
+  if (!canEditDiagram()) return false
   const made = newConnectorOps(m, from, target)
   if (made === null) return false
   if (!edit(made.ops, { label: 'connect' })) return false

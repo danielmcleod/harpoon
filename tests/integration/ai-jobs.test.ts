@@ -74,6 +74,7 @@ async function setup(): Promise<{
   projects: ProjectManager
   proposals: ProposalStore
   passes: FakePass[]
+  conversations: ConversationStore
 }> {
   const home = await tmp()
   const bus = new EventBus()
@@ -102,6 +103,7 @@ async function setup(): Promise<{
   }
   const providers = { adapter: () => adapter, probe: () => Promise.resolve({}) } as unknown as Providers
   const mcp = new McpHost(nullLogger)
+  const conversations = new ConversationStore(join(home, 'conversations'))
   const ai = new AiRunner({
     providers,
     mcp,
@@ -110,7 +112,7 @@ async function setup(): Promise<{
     projects,
     proposals,
     runsDir: join(home, 'runs'),
-    conversations: new ConversationStore(join(home, 'conversations')),
+    conversations,
     localRepoPaths: () => ({}),
     notionServer: () => null,
     implementSettings: () => state.state.implement,
@@ -121,7 +123,7 @@ async function setup(): Promise<{
     await mcp.close()
     await projects.close(false)
   })
-  return { ai, projects, proposals, passes }
+  return { ai, projects, proposals, passes, conversations }
 }
 
 const request = (mode: AiMode, prompt: string): Parameters<AiRunner['start']>[0] => ({
@@ -176,8 +178,7 @@ it('saves a proposal in the project the conversation belongs to, not the one ope
   const transport = new StreamableHTTPClientTransport(new URL(pass.o.mcp.url), {
     requestInit: { headers: { Authorization: `Bearer ${pass.o.env?.[MCP_TOKEN_ENV] ?? ''}` } },
   })
-  // The SDK's own types disagree with exactOptionalPropertyTypes (sessionId?: string).
-  await client.connect(transport as unknown as Parameters<Client['connect']>[0])
+  await client.connect(transport)
   const added = await client.callTool({
     name: 'add_node',
     arguments: { name: 'Fraud scorer', kind: 'service' },
@@ -209,7 +210,7 @@ async function callTools(pass: FakePass | undefined, calls: { name: string; argu
   if (pass?.o.mcp === undefined) throw new Error('no MCP route')
   const client = new Client({ name: 'test-agent', version: '1.0.0' })
   const transport = new StreamableHTTPClientTransport(new URL(pass.o.mcp.url), { requestInit: { headers: { Authorization: `Bearer ${pass.o.env?.[MCP_TOKEN_ENV] ?? ''}` } } })
-  await client.connect(transport as unknown as Parameters<Client['connect']>[0])
+  await client.connect(transport)
   const out: string[] = []
   for (const c of calls) out.push(JSON.stringify((await client.callTool(c)).content))
   await client.close()
@@ -242,6 +243,18 @@ it('a decision taken while a follow-up runs stands, and what the follow-up adds 
   await expect.poll(() => statusOf(ai, run.id)).toBe('done')
   const next = proposals.list().find((p) => p.status === 'pending')
   expect(next?.ops.filter((o) => o.op === 'addNode').map((o) => o.node.id)).toEqual(['model-store'])
+}, 30_000)
+
+it('keeps the end of an answer when the app quits right after it', async () => {
+  const { ai, projects, passes, conversations } = await setup()
+  const p = await projects.create(await tmp(), 'Shop', 'sample')
+  const run = await ai.start(request('explain', 'What calls the ledger?'))
+  await expect.poll(() => passes.length).toBe(1)
+  passes[0]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  await ai.shutdown()
+  const saved = await conversations.list(p.model.meta.id)
+  expect(saved.map((c) => [c.view.id, c.view.status])).toEqual([[run.id, 'done']])
 }, 30_000)
 
 it('never loads a proposal whose id would write outside its folder', async () => {

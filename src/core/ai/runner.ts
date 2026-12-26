@@ -55,8 +55,11 @@ interface OptionState {
   title: string
   approach: string
   draft: Draft
-  /** Its saved changes no longer apply (it was accepted, say), so the draft started empty: they are kept until it is rebuilt. */
-  unloaded?: boolean
+  /**
+   * A saved option: its changes as they loaded. Accepted since, they may load as nothing at all, so what was saved
+   * stays until the agent changes the option.
+   */
+  loaded?: string
 }
 
 interface RunState {
@@ -178,6 +181,8 @@ export class AiRunner {
   /** Names each job's own MCP config folder. */
   #jobSeq = 0
   #quitting = false
+  /** Conversation saves, one after another. */
+  #saves: Promise<void> = Promise.resolve()
   readonly #o: AiRunnerDeps
 
   constructor(o: AiRunnerDeps) {
@@ -283,6 +288,7 @@ export class AiRunner {
     if (s.busy) throw new HarpoonError('CONFLICT', 'Stop the conversation first.')
     this.#forget(s)
     this.#runs.delete(runId)
+    await this.#saves
     await this.#o.conversations.remove(s.projectId, runId)
   }
 
@@ -354,8 +360,14 @@ export class AiRunner {
   #persist(s: RunState): void {
     if (s.view.external || !this.#runs.has(s.view.id)) return
     if (s.persistTimer != null) clearTimeout(s.persistTimer)
-    s.persistTimer = setTimeout(() => {
-      s.persistTimer = null
+    s.persistTimer = setTimeout(() => this.#saveNow(s), 400)
+  }
+
+  /** One save at a time: a slow one never lands on top of a newer one, nor after the conversation was deleted. */
+  #saveNow(s: RunState): void {
+    if (s.persistTimer != null) clearTimeout(s.persistTimer)
+    s.persistTimer = null
+    this.#saves = this.#saves.then(async () => {
       if (!this.#runs.has(s.view.id)) return
       const c: SavedConversation = {
         version: 1,
@@ -368,11 +380,13 @@ export class AiRunner {
         planSaved: s.planSaved ?? null,
         proposalSeq: s.proposalSeq,
       }
-      void this.#o.conversations
-        .save(c)
-        .then(() => this.#o.conversations.prune(s.projectId))
-        .catch((err: unknown) => this.#o.log.warn('could not save the conversation', { runId: s.view.id, err: err instanceof Error ? err.message : String(err) }))
-    }, 400)
+      try {
+        await this.#o.conversations.save(c)
+        await this.#o.conversations.prune(s.projectId)
+      } catch (err) {
+        this.#o.log.warn('could not save the conversation', { runId: s.view.id, err: err instanceof Error ? err.message : String(err) })
+      }
+    })
   }
 
   async start(req: AiStartRequest, preset?: { plan: string }): Promise<AiRunView> {
@@ -891,6 +905,9 @@ The user adds: `
       // Its MCP config can hold the keys of the user's own servers: it never stays behind.
       if (s.route !== null && s.configFile !== null) await this.#closeRoute(s, { route: s.route, dir: dirname(s.configFile) })
     }
+    // What changed in the last moment is still waiting to be saved.
+    for (const s of this.#runs.values()) if (s.persistTimer != null) this.#saveNow(s)
+    await this.#saves
   }
 
   /** Start the claimed run's job. */
@@ -1441,14 +1458,12 @@ The user adds: `
       const p = await this.#o.proposals.find(pid, root)
       if (p === undefined || p.option === null) continue
       const draft = new Draft(s.base)
-      let unloaded = false
       try {
         draft.apply(p.ops)
       } catch {
         // an option that no longer applies starts empty; the agent can rebuild it
-        unloaded = true
       }
-      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft, unloaded })
+      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft, loaded: JSON.stringify(draft.proposalOps()) })
     }
     s.active = s.options.length > 0 ? 0 : -1
     this.#syncOptions(s)
@@ -1482,7 +1497,7 @@ The user adds: `
         prompt: firstUser,
         createdAt: existing?.createdAt ?? Date.now(),
         status: existing?.status ?? 'pending',
-        ops: o.unloaded === true && ops.length === 0 && existing !== undefined ? existing.ops : ops,
+        ops: existing !== undefined && o.loaded === JSON.stringify(ops) ? existing.ops : ops,
         // A pass that ended without submitting (stopped, failed) leaves what is known about the option as it was.
         option: {
           solutionSetId: setId,

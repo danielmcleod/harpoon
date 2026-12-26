@@ -19,8 +19,19 @@ type Instr =
   | { k: 'match' }
 
 export const PATTERN_MAX = 200
+/** Answers remembered per pattern. */
+const RESULTS_MAX = 1000
 /** Counted repetitions are written out, so `(x{99}){99}` would grow without a limit. */
 const PROGRAM_MAX = 600
+/** Writing out a repeated nothing (`(((){99}){99}){99}`) adds no instructions, so the steps are counted too. */
+const COMPILE_STEPS_MAX = PROGRAM_MAX * 4
+
+/** How much matching one job may still do (places tried): many long texts against a large pattern add up. */
+export interface MatchWork {
+  left: number
+}
+/** Thrown when a job's `MatchWork` is used up. */
+export class MatchLimitError extends Error {}
 
 /** Why a pattern cannot be used, worded to follow "The pattern …". */
 export class PatternError extends Error {}
@@ -169,7 +180,9 @@ function compile(root: Part): Instr[] {
     if (prog.length >= PROGRAM_MAX) throw new PatternError('repeats too much')
     return prog.push(i) - 1
   }
+  let steps = 0
   const emit = (p: Part): void => {
+    if (++steps > COMPILE_STEPS_MAX) throw new PatternError('repeats too much')
     if (p.k === 'char' || p.k === 'at') push(p)
     else if (p.k === 'cat') p.items.forEach(emit)
     else if (p.k === 'alt') {
@@ -185,7 +198,6 @@ function compile(root: Part): Instr[] {
       }
       for (const e of ends) e.push(prog.length)
     } else {
-      // Something repeated that holds nothing (`(){999999}`) still has to end.
       if (p.min > PROGRAM_MAX || (p.max !== Infinity && p.max > PROGRAM_MAX)) throw new PatternError('repeats too much')
       for (let i = 0; i < p.min; i++) emit(p.item)
       if (p.max === Infinity) {
@@ -213,7 +225,7 @@ function compile(root: Part): Instr[] {
   return prog
 }
 
-function run(prog: readonly Instr[], text: string): boolean {
+function run(prog: readonly Instr[], text: string, work?: MatchWork): boolean {
   const seen = new Int32Array(prog.length).fill(-1)
   const wordAt = (i: number): boolean => i >= 0 && i < text.length && isWord(text[i] as string)
   const holds = (w: Where, i: number): boolean =>
@@ -225,6 +237,7 @@ function run(prog: readonly Instr[], text: string): boolean {
     const chars: number[] = []
     while (stack.length > 0) {
       const pc = stack.pop() as number
+      if (work !== undefined && --work.left < 0) throw new MatchLimitError('too much matching')
       if (seen[pc] === i) continue
       seen[pc] = i
       const x = prog[pc] as Instr
@@ -239,12 +252,13 @@ function run(prog: readonly Instr[], text: string): boolean {
   }
 }
 
-const cache = new Map<string, ((text: string) => boolean) | PatternError>()
+type Matcher = (text: string, work?: MatchWork) => boolean
+const cache = new Map<string, Matcher | PatternError>()
 
-function matcher(p: string): ((text: string) => boolean) | PatternError {
+function matcher(p: string): Matcher | PatternError {
   const known = cache.get(p)
   if (known !== undefined) return known
-  let out: ((text: string) => boolean) | PatternError
+  let out: Matcher | PatternError
   try {
     if (p.length > PATTERN_MAX) throw new PatternError(`is longer than ${PATTERN_MAX} characters`)
     try {
@@ -253,7 +267,16 @@ function matcher(p: string): ((text: string) => boolean) | PatternError {
       throw new PatternError('is not a valid regular expression')
     }
     const prog = compile(new Parser(p).parse())
-    out = (text) => run(prog, text)
+    // The rules run again on every edit, mostly over the same texts.
+    const known = new Map<string, boolean>()
+    out = (text, work) => {
+      const before = known.get(text)
+      if (before !== undefined) return before
+      const found = run(prog, text, work)
+      if (known.size >= RESULTS_MAX) known.clear()
+      known.set(text, found)
+      return found
+    }
   } catch (err) {
     if (!(err instanceof PatternError)) throw err
     out = err
@@ -269,8 +292,11 @@ export function patternProblem(p: string): string | null {
   return m instanceof PatternError ? m.message : null
 }
 
-/** Whether the pattern is found in the text, ignoring case. A pattern that cannot be used matches nothing. */
-export function patternMatches(p: string, text: string): boolean {
+/**
+ * Whether the pattern is found in the text, ignoring case. A pattern that cannot be used matches nothing. With `work`,
+ * throws a MatchLimitError once that is used up.
+ */
+export function patternMatches(p: string, text: string, work?: MatchWork): boolean {
   const m = matcher(p)
-  return m instanceof PatternError ? false : m(text)
+  return m instanceof PatternError ? false : m(text, work)
 }

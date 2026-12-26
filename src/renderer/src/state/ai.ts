@@ -189,7 +189,7 @@ export async function cancelRun(runId: string): Promise<void> {
 
 export function reviewProposal(id: string | null): void {
   setAi({ review: id === null ? null : { kind: 'proposal', id }, excluded: {} })
-  if (id !== null) setUi({ mode: 'edit', selection: null })
+  if (id !== null) setUi({ mode: 'edit', selection: null, connectFrom: null })
 }
 
 export function toggleOp(index: number): void {

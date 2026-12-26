@@ -223,6 +223,8 @@ export class ClaudeNormalizer {
   #background: { id: string; description: string }[] = []
   /** An answer that arrived while background work still ran: the pass ends with the turn after it finishes. */
   #held: { text: string; usage: Usage | undefined } | undefined
+  /** The CLI's follow-up turn is running: the answer it is about to give replaces the held one. */
+  #following = false
   #apiKeySource: string | undefined
   #apiKeyEnv: boolean
 
@@ -326,7 +328,10 @@ export class ClaudeNormalizer {
       if (this.#status.length > STATUS_FRAMES_MAX) this.#status.shift()
     }
     const type = f['type']
-    if (this.#held !== undefined && (((type === 'stream_event' || type === 'assistant') && isMain(f)) || (type === 'system' && f['subtype'] === 'init'))) step.active = true
+    if (this.#held !== undefined && (((type === 'stream_event' || type === 'assistant') && isMain(f)) || (type === 'system' && f['subtype'] === 'init'))) {
+      step.active = true
+      this.#following = true
+    }
     switch (type) {
       case 'stream_event':
         this.#streamEvent(f, step)
@@ -611,7 +616,7 @@ export class ClaudeNormalizer {
         return id === undefined ? [] : [{ id, description: str(o?.['description']) ?? str(o?.['task_type']) ?? 'background task' }]
       })
       if (this.#held !== undefined || this.#background.length > 0) step.signals.push({ type: 'waiting', tasks: this.#background.map((t) => t.description) })
-      if (this.#held !== undefined && this.#background.length === 0) step.drained = true
+      if (this.#held !== undefined && this.#background.length === 0 && !this.#following) step.drained = true
       return
     }
     if (sub === 'permission_denied') {
@@ -743,6 +748,7 @@ export class ClaudeNormalizer {
       // Background shells or sub-agents still run: hold the answer; the CLI starts a new turn when they finish.
       if (this.#background.length > 0) {
         this.#held = { text, usage: total }
+        this.#following = false
         step.signals.push({ type: 'waiting', tasks: this.#background.map((t) => t.description) })
         return
       }

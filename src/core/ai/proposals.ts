@@ -53,7 +53,8 @@ async function readProposal(file: string): Promise<Proposal> {
 
 /**
  * The ops without what only makes sense when `kept` nodes and connectors go: a removal also takes its node out of zones and
- * its connector out of flows, as separate ops. Kept after all (unticked, or only deprecated), they stay in both.
+ * its connector out of flows, and removes the zones inside it, as separate ops. Kept after all (unticked, or only
+ * deprecated), they stay as they were.
  */
 export function keepReferences(m: Model, ops: readonly Op[], kept: { nodes: ReadonlySet<string>; connectors: ReadonlySet<string> }): Op[] {
   if (kept.nodes.size === 0 && kept.connectors.size === 0) return [...ops]
@@ -68,7 +69,11 @@ export function keepReferences(m: Model, ops: readonly Op[], kept: { nodes: Read
     })
     return out
   }
-  return ops.map((o): Op => {
+  const inside = (id: string): boolean => {
+    const parent = m.boundaries[id]?.parentId ?? null
+    return parent !== null && kept.nodes.has(parent)
+  }
+  return ops.filter((o) => o.op !== 'removeBoundary' || !inside(o.id)).map((o): Op => {
     if (o.op === 'updateBoundary' && o.patch.nodeIds !== undefined) {
       const nodeIds = restore(m.boundaries[o.id]?.nodeIds ?? [], o.patch.nodeIds, (x) => kept.nodes.has(x), (a, b) => a === b)
       return { ...o, patch: { ...o.patch, nodeIds } }
