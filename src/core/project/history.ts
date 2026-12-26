@@ -42,8 +42,17 @@ export async function listHistory(root: string): Promise<ProjectHistory> {
     inRepo(root, paths.project),
     inRepo(root, paths.layout),
   ])
-  // A repository without commits yet: `git log` fails, and there is simply no history.
-  if (!log.ok) return { commits: [], unavailable: null }
+  if (!log.ok) {
+    // A repository without commits yet simply has no history.
+    if (!(await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])).ok) return { commits: [], unavailable: null }
+    const partial = (await git(root, ['config', '--get-regexp', '^remote\\..*\\.promisor$'])).ok
+    return {
+      commits: [],
+      unavailable: partial
+        ? 'This is a partial clone without its older folders, so the history cannot be read. To download it, run in the project folder: git log --stat -- .harpoon'
+        : `Git could not read the history: ${log.err.split('\n')[0] ?? ''}`,
+    }
+  }
   const commits: HistoryCommit[] = []
   for (const line of log.out.split('\n')) {
     const [sha, at, author, ...subject] = line.trim().split(FIELD)
@@ -56,7 +65,10 @@ export async function listHistory(root: string): Promise<ProjectHistory> {
 /** A partial clone knows a file's old versions without having them, and Harpoon's git does not download: say how to. */
 async function assertDownloaded(root: string, sha: string, file: string): Promise<void> {
   const at = `${sha}:./${inRepo(root, file)}`
-  if ((await git(root, ['rev-parse', '--verify', '--quiet', at])).ok)
+  if (!(await git(root, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`])).ok) return
+  // Listed in the commit, or in a folder that is missing itself.
+  const listed = await git(root, ['ls-tree', sha, inRepo(root, file)])
+  if (!listed.ok || listed.out.trim() !== '')
     throw new HarpoonError('NOT_FOUND', `This is a partial clone, and the design as of ${sha.slice(0, 7)} is not on this computer. To download it, run this in ${root}: git show ${at}`)
 }
 

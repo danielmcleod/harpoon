@@ -14,10 +14,11 @@ it('starts no hook a repository config names', async () => {
     execFileSync('git', ['init', '-q', repo])
     await writeFile(join(repo, 'a.txt'), 'one')
     const marker = join(dir, 'ran').replace(/\\/g, '/')
-    for (const event of ['post-index-change', 'reference-transaction', 'post-checkout']) {
-      execFileSync('git', ['-C', repo, 'config', `hook.x=${event}.command`, `touch '${marker}' #`])
-      execFileSync('git', ['-C', repo, 'config', `hook.x=${event}.event`, event])
-    }
+    for (const event of ['post-index-change', 'reference-transaction', 'post-checkout'])
+      for (const name of [`x=${event}`, '']) {
+        execFileSync('git', ['-C', repo, 'config', '--add', `hook.${name}.command`, `touch '${marker}' #`])
+        execFileSync('git', ['-C', repo, 'config', '--add', `hook.${name}.event`, event])
+      }
     expect((await runGit(repo, ['status', '--porcelain'])).out).toContain('a.txt')
     expect((await runGit(repo, ['switch', '-c', 'work'])).ok).toBe(true)
     expect(existsSync(marker)).toBe(false)

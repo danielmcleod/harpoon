@@ -59,6 +59,8 @@ interface OptionState {
   proposalId?: string
   /** The draft as it was last loaded or saved: what differs from it is what the agent changed since. */
   saved?: Model
+  /** Accepted already: the proposal that holds what was changed after that. */
+  laterId?: string
 }
 
 interface RunState {
@@ -228,10 +230,14 @@ export class AiRunner {
     const pid = session.model.meta.id
     // A run with a job in flight stays (also while no CLI is running: starting, between passes); it saves its result
     // in its own project.
-    for (const r of this.#runs.values()) if (r.projectId !== pid && r.persistTimer != null) this.#saveNow(r)
-    await this.#saves
-    // Another project was opened meanwhile: its own load does the rest.
-    if (this.#o.projects.session !== session) return
+    // A job may end while this waits, with a save of its own: until nothing is waiting any more.
+    for (let saved: Promise<void> | null = null; saved !== this.#saves; ) {
+      saved = this.#saves
+      await saved
+      // Another project was opened meanwhile: its own load does the rest.
+      if (this.#o.projects.session !== session) return
+      for (const r of this.#runs.values()) if (r.projectId !== pid && r.persistTimer != null) this.#saveNow(r)
+    }
     for (const [id, r] of this.#runs) {
       if (r.projectId === pid || r.busy) continue
       this.#forget(r)
@@ -1481,7 +1487,7 @@ The user adds: `
     const sub = s.solutions
     const firstUser = v.turns.find((t) => t.role === 'user')?.text ?? ''
     const proposalIds: string[] = []
-    /** Options now saved as another proposal: what the comparison says about them follows. */
+    /** Options saved as another proposal now: what the comparison says about them follows. */
     const movedTo = new Map<string, string>()
     for (const o of s.options) {
       o.draft.settlePlacement()
@@ -1490,25 +1496,21 @@ The user adds: `
       const from = o.proposalId ?? firstId
       // One this comparison borrowed stays as it is; the refined option is a copy.
       let id = from.startsWith(`p-${setId}-`) ? from : firstId
-      let existing = await this.#o.proposals.find(from, root)
-      let ops = o.draft.proposalOps()
-      if (existing !== undefined && o.saved !== undefined) {
-        const since = diffModels(o.saved, o.draft.model)
-        // Untouched: what was saved stands (accepted since, it may load as no changes at all).
-        if (since.length === 0) ops = existing.ops
-        else if (existing.status !== 'pending') {
-          // Accepted or discarded: that stays on record as it was, and what the agent changed since is decided on its own.
-          const fresh = new Draft(this.#modelOf(s))
-          try {
-            fresh.apply(since)
-            for (let n = 2; existing !== undefined; n++) existing = await this.#o.proposals.find((id = `${firstId}-${n}`), root)
-            o.draft = fresh
-            ops = fresh.proposalOps()
-          } catch (err) {
-            this.#activity(s, 'proposal', `Option ${o.key} was ${existing?.status ?? 'decided'} meanwhile, and the later changes do not fit the diagram as it is now: ${err instanceof Error ? err.message : String(err)}`, 'failed')
-            ops = existing?.ops ?? ops
-          }
-        }
+      const before = await this.#o.proposals.find(from, root)
+      if (before?.status === 'accepted') {
+        // On record, and on the diagram: it stays in the comparison as it was.
+        proposalIds.push(from)
+        await this.#saveSinceAccepted(s, o, firstId, firstUser)
+        continue
+      }
+      // Untouched: what was saved stands (it may load as no changes at all).
+      const same = before !== undefined && o.saved !== undefined && diffModels(o.saved, o.draft.model).length === 0
+      const ops = same ? before.ops : o.draft.proposalOps()
+      let status = before?.status ?? 'pending'
+      if (status === 'discarded' && !same) {
+        // Set aside, then changed: the whole option is up for a decision again, and the old one stays on record.
+        id = await this.#freeId(firstId, root)
+        status = 'pending'
       }
       movedTo.set(from, id)
       o.proposalId = id
@@ -1520,21 +1522,21 @@ The user adds: `
         runId: v.id,
         title: o.title,
         rationale: info?.summary ?? o.approach,
-        risks: info !== undefined ? (info.risks ?? null) : (existing?.risks ?? null),
+        risks: info !== undefined ? (info.risks ?? null) : (before?.risks ?? null),
         vendor: v.vendor,
         mode: v.mode,
         prompt: firstUser,
-        createdAt: existing?.createdAt ?? Date.now(),
-        status: existing?.status ?? 'pending',
+        createdAt: before?.createdAt ?? Date.now(),
+        status,
         ops,
         // A pass that ended without submitting (stopped, failed) leaves what is known about the option as it was.
         option: {
           solutionSetId: setId,
           key: o.key,
           summary: info?.summary ?? o.approach,
-          pros: info?.pros ?? existing?.option?.pros ?? [],
-          cons: info?.cons ?? existing?.option?.cons ?? [],
-          effort: info !== undefined ? (info.effort ?? null) : (existing?.option?.effort ?? null),
+          pros: info?.pros ?? before?.option?.pros ?? [],
+          cons: info?.cons ?? before?.option?.cons ?? [],
+          effort: info !== undefined ? (info.effort ?? null) : (before?.option?.effort ?? null),
         },
         },
         root,
@@ -1557,7 +1559,7 @@ The user adds: `
           : (prev?.scores ?? []).map((x) => ({ ...x, option: now(x.option) })),
       recommendation: sub?.recommendation != null ? { option: keyToId.get(sub.recommendation.key) ?? '', why: sub.recommendation.why } : prev?.recommendation != null ? { ...prev.recommendation, option: now(prev.recommendation.option) } : null,
       status: prev?.status ?? 'open',
-      chosen: prev?.chosen != null ? now(prev.chosen) : null,
+      chosen: prev?.chosen ?? null,
       decisionId: prev?.decisionId ?? null,
       runId: v.id,
       createdAt: prev?.createdAt ?? Date.now(),
@@ -1566,6 +1568,57 @@ The user adds: `
     await putCollection(root, 'solutions', set)
     v.solutionSetId = setId
     this.#o.bus.emit({ kind: 'collection', collection: 'solutions' })
+  }
+
+  /** An id for one more proposal of an option (`<first>-2`, …). */
+  async #freeId(first: string, root: string): Promise<string> {
+    let n = 2
+    while ((await this.#o.proposals.find(`${first}-${n}`, root)) !== undefined) n++
+    return `${first}-${n}`
+  }
+
+  /** What the agent changed in an option since it was accepted becomes a proposal of its own, on the diagram as it is now. */
+  async #saveSinceAccepted(s: RunState, o: OptionState, firstId: string, prompt: string): Promise<void> {
+    const since = o.saved === undefined ? [] : diffModels(o.saved, o.draft.model)
+    if (since.length === 0) return
+    const later = o.laterId === undefined ? undefined : await this.#o.proposals.find(o.laterId, s.cwd)
+    if (later?.status !== 'pending') {
+      const fresh = new Draft(this.#modelOf(s))
+      try {
+        // Later changes that were set aside are not on the diagram: they come along again.
+        fresh.apply(later?.status === 'discarded' ? o.draft.proposalOps() : since)
+      } catch (err) {
+        this.#activity(s, 'proposal', `Option ${o.key} was accepted, and the later changes do not fit the diagram as it is now: ${err instanceof Error ? err.message : String(err)}`, 'failed')
+        return
+      }
+      o.draft = fresh
+      o.laterId = await this.#freeId(firstId, s.cwd)
+      this.#activity(s, 'proposal', `Option ${o.key} was accepted: what changed since is a proposal of its own`, 'ok')
+    }
+    o.saved = o.draft.model
+    const ops = o.draft.proposalOps()
+    const id = o.laterId as string
+    // The conversation shows it to accept or discard.
+    s.view.proposalId = id
+    await this.#o.proposals.put(
+      {
+        id,
+        runId: s.view.id,
+        title: `${o.title}: later changes`,
+        rationale: `Changes to option ${o.key} asked for after it was accepted.`,
+        risks: null,
+        vendor: s.view.vendor,
+        mode: s.view.mode,
+        prompt,
+        createdAt: later?.status === 'pending' ? later.createdAt : Date.now(),
+        // Taken back again: nothing is left to decide.
+        status: ops.length === 0 ? 'discarded' : 'pending',
+        ops,
+        option: null,
+        source: s.context.source ?? null,
+      },
+      s.cwd,
+    )
   }
 
   /** decision mode: the drafted record (a new ADR, or a redraft of the given one). */

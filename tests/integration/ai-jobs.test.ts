@@ -17,6 +17,7 @@ import { AppStateStore } from '../../src/core/app-state.ts'
 import { EventBus } from '../../src/core/bus.ts'
 import { nullLogger } from '../../src/core/log.ts'
 import { projectPaths } from '../../src/core/project/files.ts'
+import { listCollection } from '../../src/core/project/collections.ts'
 import { ProjectManager } from '../../src/core/project/manager.ts'
 import type { AiMode, AiRunView } from '../../src/shared/ipc.ts'
 
@@ -247,7 +248,7 @@ it('a decision taken while a follow-up runs stands, and what the follow-up adds 
 
 it('refines a comparison: an undone change is undone, and an accepted option stays on record beside what changed since', async () => {
   const { ai, projects, proposals, passes } = await setup()
-  await projects.create(await tmp(), 'Shop', 'sample')
+  const { root } = await projects.create(await tmp(), 'Shop', 'sample')
   const run = await ai.start(request('solutions', 'Score payments'))
   const answer = async (n: number, calls: { name: string; arguments: Record<string, unknown> }[]): Promise<void> => {
     await expect.poll(() => passes.length).toBe(n)
@@ -271,6 +272,21 @@ it('refines a comparison: an undone change is undone, and an accepted option sta
   await answer(4, [add('Jobs')])
   expect([adds(a), adds(`${a}-2`)]).toEqual([['alpha-svc'], ['jobs']])
   expect(proposals.list().map((p) => [p.id, p.status]).sort()).toEqual([[a, 'accepted'], [`${a}-2`, 'pending']])
+  await ai.send(run.id, 'And a mailer')
+  await answer(5, [add('Mailer')])
+  expect(adds(`${a}-2`)).toEqual(['jobs', 'mailer'])
+  expect(ai.list().find((r) => r.id === run.id)?.proposalId).toBe(`${a}-2`)
+
+  // An option that was set aside comes back whole.
+  const b = `p-s-${run.id}-b`
+  await ai.send(run.id, 'Another option')
+  await answer(6, [{ name: 'begin_option', arguments: { title: 'Beta', approach: 'y' } }, add('Beta svc')])
+  await proposals.discard(b)
+  await ai.send(run.id, 'Add a cache to B')
+  await answer(7, [add('Beta cache')])
+  expect([adds(b), adds(`${b}-2`)]).toEqual([['beta-svc'], ['beta-cache', 'beta-svc']])
+  const sets = await listCollection(root, 'solutions')
+  expect(sets[0]?.options).toEqual([a, `${b}-2`])
 }, 60_000)
 
 it('keeps the end of an answer when the app quits right after it', async () => {

@@ -10,7 +10,16 @@ import { findOnPath } from './resolve-cli.ts'
 import { resolvePathEnv } from './path-env.ts'
 import { execCapture } from './spawn.ts'
 
-const SAFE_CONFIG = ['core.fsmonitor=false', 'log.showSignature=false', 'core.hooksPath=/dev/null', 'safe.bareRepository=explicit'].flatMap((c) => ['-c', c])
+const SAFE_CONFIG = [
+  'core.fsmonitor=false',
+  'log.showSignature=false',
+  'core.hooksPath=/dev/null',
+  'safe.bareRepository=explicit',
+  // Hooks in the config, by event (hooksOff names them one by one too, for a git that only knows that).
+  'hook.post-index-change.enabled=false',
+  'hook.reference-transaction.enabled=false',
+  'hook.post-checkout.enabled=false',
+].flatMap((c) => ['-c', c])
 /** The second line is for git before 2.45, which does not know the first. */
 const SAFE_ENV = {
   GIT_NO_LAZY_FETCH: '1',
@@ -23,7 +32,7 @@ const RUNS_HOOKS: ReadonlySet<string> = new Set(['status', 'switch', 'worktree']
 
 /** Config entries that switch off the hooks named in the config itself (`hook.<name>.command`, since git 2.54). As env: a name may hold a `=`. */
 function hooksOff(names: string): Record<string, string> {
-  const hooks = new Set(names.split('\0').flatMap((k) => /^hook\.([\s\S]+)\.[^.]+$/.exec(k)?.[1] ?? []))
+  const hooks = new Set(names.split('\0').flatMap((k) => /^hook\.([\s\S]*)\.[^.]+$/.exec(k)?.[1] ?? []))
   const first = Number(process.env['GIT_CONFIG_COUNT'] ?? 0) || 0
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(first + hooks.size) }
   ;[...hooks].forEach((name, i) => {
