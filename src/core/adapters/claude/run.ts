@@ -423,6 +423,12 @@ export class ClaudeRun implements RunHandle {
     const finish = (): void => {
       this.#apply(this.#n.finishHeld())
     }
+    if (step.active === true) {
+      // The follow-up turn is running (it can think for a while before it says anything): it ends the pass itself.
+      clearTimeout(this.#waitTimer)
+      clearTimeout(this.#drainTimer)
+      this.#waitTimer = this.#drainTimer = undefined
+    }
     if (this.#waitTimer === undefined) {
       this.#waitTimer = setTimeout(finish, this.#timing.backgroundMs)
       this.#waitTimer.unref()

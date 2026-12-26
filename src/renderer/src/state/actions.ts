@@ -1,6 +1,7 @@
 // Store mutations. Model edits are optimistic: the batch is applied to the local mirror at once and sent to the core
 // with a transaction id; the core's `model` event for that id only confirms it. Anyone else's batch (undo, AI,
 // external edits) arrives as a `model` event and is applied here. Any mismatch refetches the project.
+import { canEditDiagram } from './editable.ts'
 import { loadNotes, notesChanged } from '../notes/notesStore.ts'
 import { loadRecords } from '../records/recordsStore.ts'
 import type { AiVendor, AppEvent, AppState, ProjectView, ToastLevel } from '@shared/ipc.ts'
@@ -355,6 +356,8 @@ export function completeConnect(target: string): boolean {
   if (from === null || m === undefined) return false
   if (from === target) return false
   setUi({ connectFrom: null })
+  // A proposal or an earlier state came up meanwhile: the connector would go on the diagram behind it.
+  if (!canEditDiagram()) return false
   const made = newConnectorOps(m, from, target)
   if (made === null) return false
   if (!edit(made.ops, { label: 'connect' })) return false
@@ -365,7 +368,7 @@ export function completeConnect(target: string): boolean {
 
 export function toggleExpanded(id: string, open?: boolean): void {
   const s = getState()
-  if ((open ?? s.ui.expanded[id] !== true) && s.ui.mode === 'edit') arrangeOnFirstExpand(id)
+  if ((open ?? s.ui.expanded[id] !== true) && canEditDiagram()) arrangeOnFirstExpand(id)
   setUi((ui) => {
     const isOpen = ui.expanded[id] === true
     const next = { ...ui.expanded }

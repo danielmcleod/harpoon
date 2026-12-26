@@ -10,6 +10,8 @@
 import { z } from 'zod'
 import { channelEncrypted, connectorDataClasses, dataScope, effectiveTeam } from './governance.ts'
 import { ancestorsOf, childrenOf } from './queries.ts'
+import { MatchLimitError, patternMatches, patternProblem } from './safe-regex.ts'
+import type { MatchWork } from './safe-regex.ts'
 import type { HxBoundary, HxConnector, HxNode, Model } from './schema.ts'
 
 export const RULE_OPS = ['eq', 'ne', 'in', 'notIn', 'includes', 'excludes', 'exists', 'empty', 'matches', 'gt', 'lt'] as const
@@ -41,60 +43,18 @@ export type Cond =
   /** Connectors: its two ends are in different boundaries, or one is external. */
   | { crossesBoundary: boolean }
 
-/**
- * Rule regexes come from shared projects and from the AI, and run on the main thread: short patterns only, and none
- * of the nested-repetition shapes that backtrack exponentially (`(a+)+`, `(a*)*`, `(a|aa)+`), however deep the
- * repeated part is wrapped in more groups (`((a+))+`, `((a|aa))+`).
- */
-export function unsafePattern(p: string): string | null {
-  if (p.length > 200) return 'is longer than 200 characters'
-  // One entry per open group (the first is the pattern itself): does it hold a repetition or alternatives, at any depth?
-  const open: { repeats: boolean; alternatives: boolean }[] = [{ repeats: false, alternatives: false }]
-  for (let i = 0; i < p.length; i++) {
-    const ch = p[i]
-    const top = open[open.length - 1]
-    if (top === undefined) break
-    if (ch === '\\') i++
-    else if (ch === '[') {
-      // A character class: nothing in it repeats or groups.
-      for (i++; i < p.length && p[i] !== ']'; i++) if (p[i] === '\\') i++
-    } else if (ch === '(') open.push({ repeats: false, alternatives: false })
-    else if (ch === '|') top.alternatives = true
-    else if (ch === '*' || ch === '+' || ch === '{') top.repeats = true
-    else if (ch === ')' && open.length > 1) {
-      open.pop()
-      const outer = open[open.length - 1]
-      const next = p[i + 1]
-      const repeated = next === '*' || next === '+' || next === '{'
-      if (repeated && top.repeats) return 'repeats a group that itself repeats'
-      if (repeated && top.alternatives) return 'repeats a group of alternatives'
-      if (outer !== undefined) {
-        outer.repeats ||= top.repeats
-        outer.alternatives ||= top.alternatives
-      }
-    }
-  }
-  if (/\\[1-9]/.test(p)) return 'uses back-references'
-  try {
-    new RegExp(p)
-  } catch {
-    return 'is not a valid regular expression'
-  }
-  return null
-}
-
 const FieldTestZ = z.object({ field: z.string().min(1).max(100), op: z.enum(RULE_OPS), value: z.unknown().optional() })
 
 /**
- * The first unsafe "matches" pattern in a rule, as a message (null: none). Checked where rules come in (the AI, the
- * JSON editor, rule packs); evaluation skips unsafe patterns too, so an old or hand-edited project file cannot hang
- * the app, and it still opens.
+ * The first unusable "matches" pattern in a rule, as a message (null: none). Checked where rules come in (the AI, the
+ * JSON editor, rule packs). In an old or hand-edited project file the project still opens: the rule is not checked, and
+ * the Problems list says so.
  */
 export function ruleProblem(r: { where: Cond | null; require: Cond }): string | null {
   const walk = (c: Cond | null | undefined): string | null => {
     if (c === null || c === undefined) return null
     if ('field' in c) {
-      const bad = c.op === 'matches' ? unsafePattern(String(c.value)) : null
+      const bad = c.op === 'matches' ? patternProblem(String(c.value)) : null
       return bad === null ? null : `The pattern for ${c.field} ${bad}.`
     }
     if ('all' in c) return c.all.map(walk).find((x) => x !== null) ?? null
@@ -160,12 +120,16 @@ interface Ctx {
   m: Model
   scope: ReturnType<typeof dataScope>
   boundariesOf: Map<string, HxBoundary[]>
+  work: MatchWork
 }
+
+/** Pattern matching one evaluation may do (well under a second): it runs in the window, on every edit. */
+const MATCH_WORK = 5_000_000
 
 function ctxOf(m: Model): Ctx {
   const boundariesOf = new Map<string, HxBoundary[]>()
   for (const b of Object.values(m.boundaries)) for (const id of b.nodeIds) boundariesOf.set(id, [...(boundariesOf.get(id) ?? []), b])
-  return { m, scope: dataScope(m), boundariesOf }
+  return { m, scope: dataScope(m), boundariesOf, work: { left: MATCH_WORK } }
 }
 
 /** Boundaries a node is in, directly or through a parent. */
@@ -250,12 +214,7 @@ function test(c: Ctx, e: Entity, t: FieldTest): boolean {
       return isEmpty(v)
     case 'matches':
       // Checked again here: a rule can reach evaluation without passing the schema (an old file, a test).
-      if (typeof v !== 'string' || unsafePattern(String(t.value)) !== null) return false
-      try {
-        return new RegExp(String(t.value), 'i').test(v.slice(0, 1000))
-      } catch {
-        return false
-      }
+      return typeof v === 'string' && patternMatches(String(t.value), v.slice(0, 1000), c.work)
     case 'gt':
       return typeof v === 'number' && v > Number(t.value)
     case 'lt':
@@ -336,22 +295,39 @@ function messageFor(m: Model, r: Rule, e: Entity): string {
   return tpl.replace(/\{(name|kind|source|target)\}/g, (_, key: string) => values[key] ?? '')
 }
 
-/** Everything the rules flag; `matched` counts the entities each rule applies to (for "11 of 12 follow it"). */
-export function evaluateRules(m: Model, rules: readonly Rule[]): { hits: RuleHit[]; matched: Map<string, number> } {
+/**
+ * Everything the rules flag; `matched` counts the entities each rule applies to (for "11 of 12 follow it"), and
+ * `unchecked` lists the enabled rules that could not be checked, with why.
+ */
+export function evaluateRules(m: Model, rules: readonly Rule[]): { hits: RuleHit[]; matched: Map<string, number>; unchecked: { rule: Rule; why: string }[] } {
   const c = ctxOf(m)
   const hits: RuleHit[] = []
   const matched = new Map<string, number>()
+  const unchecked: { rule: Rule; why: string }[] = []
   for (const r of rules) {
     if (!r.enabled) continue
-    let n = 0
-    for (const e of entitiesOf(m, r.target)) {
-      if (r.where !== null && !holds(c, e, r.where)) continue
-      n++
-      if (!holds(c, e, r.require)) hits.push({ rule: r, entity: e.kind, id: e.v.id, message: messageFor(m, r, e) })
+    const problem = ruleProblem(r)
+    if (problem !== null) {
+      unchecked.push({ rule: r, why: problem })
+      continue
     }
+    let n = 0
+    const found: RuleHit[] = []
+    try {
+      for (const e of entitiesOf(m, r.target)) {
+        if (r.where !== null && !holds(c, e, r.where)) continue
+        n++
+        if (!holds(c, e, r.require)) found.push({ rule: r, entity: e.kind, id: e.v.id, message: messageFor(m, r, e) })
+      }
+    } catch (err) {
+      if (!(err instanceof MatchLimitError)) throw err
+      unchecked.push({ rule: r, why: 'Its patterns take too long to check. Use shorter repetitions.' })
+      continue
+    }
+    hits.push(...found)
     matched.set(r.id, n)
   }
-  return { hits, matched }
+  return { hits, matched, unchecked }
 }
 
 /** One rule against the model: how many entities it applies to and which break it (the "test" button, the scan). */

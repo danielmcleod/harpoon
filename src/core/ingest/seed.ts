@@ -98,6 +98,8 @@ function lineOf(text: string, needle: RegExp): number | null {
   return i === -1 ? null : i + 1
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 async function readText(p: string): Promise<string | null> {
@@ -129,8 +131,10 @@ async function fromCompose(root: string, file: string, seed: Seed): Promise<void
   } catch {
     return
   }
-  const services = (doc as { services?: Record<string, ComposeService> } | null)?.services
-  if (services === undefined || typeof services !== 'object') return
+  const raw = isObject(doc) ? doc['services'] : undefined
+  if (!isObject(raw)) return
+  // A service with no body (`redis:`) is null; one that only names an extension is still a service.
+  const services: Record<string, ComposeService> = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, isObject(v) ? (v as ComposeService) : {}]))
   seed.notes.push(`${rel}: ${Object.keys(services).length} compose services`)
   const names = Object.keys(services)
   for (const [name, svc] of Object.entries(services)) {
@@ -178,10 +182,13 @@ async function fromK8s(root: string, file: string, seed: Seed): Promise<void> {
     return
   }
   for (const d of docs) {
-    const o = d as { kind?: string; metadata?: { name?: string; namespace?: string }; spec?: { replicas?: unknown; template?: { spec?: { containers?: { image?: string }[] } }; jobTemplate?: unknown } } | null
-    if (o === null || typeof o !== 'object' || o.metadata?.name === undefined) continue
+    // A Helm template is not YAML until it is rendered: `name: {{ … }}` reads as an object, and is left out.
+    if (!isObject(d) || !isObject(d['metadata']) || typeof d['metadata']['name'] !== 'string') continue
+    const o = d as { kind?: string; metadata?: { name?: string; namespace?: string }; spec?: { replicas?: unknown; template?: { spec?: { containers?: { image?: string }[] } }; jobTemplate?: unknown } }
+    if (o.metadata?.name === undefined) continue
     if (!['Deployment', 'StatefulSet', 'DaemonSet', 'CronJob'].includes(o.kind ?? '')) continue
-    const image = o.spec?.template?.spec?.containers?.[0]?.image ?? ''
+    const stated: unknown = o.spec?.template?.spec?.containers?.[0]?.image
+    const image = typeof stated === 'string' ? stated : ''
     const guess = image !== '' ? kindFromImage(image) : { kind: 'service' as NodeKind, tech: null }
     const kind: NodeKind = o.kind === 'CronJob' ? 'scheduler' : guess.kind
     upsertNode(seed, {
@@ -193,7 +200,7 @@ async function fromK8s(root: string, file: string, seed: Seed): Promise<void> {
       vendor: null,
       description: `Kubernetes ${o.kind}${image !== '' ? ` running ${image}` : ''}.`,
       evidence: [{ path: rel, line: lineOf(text, new RegExp(`name:\\s*${esc(o.metadata.name)}\\b`)) }],
-      namespace: o.metadata.namespace ?? null,
+      namespace: typeof o.metadata.namespace === 'string' ? o.metadata.namespace : null,
       // A Deployment or StatefulSet without replicas runs one.
       ...(o.kind === 'Deployment' || o.kind === 'StatefulSet' ? { instances: typeof o.spec?.replicas === 'number' ? o.spec.replicas : 1 } : {}),
     })
@@ -259,18 +266,26 @@ function upsertNode(seed: Seed, n: SeedNode): void {
 export async function seedRepository(root: string): Promise<Seed> {
   const files = await walk(root)
   const seed: Seed = { nodes: [], links: [], files: [], notes: [] }
+  // One file the scan cannot make sense of never costs the others.
+  const each = async (f: string, read: () => Promise<void>): Promise<void> => {
+    try {
+      await read()
+    } catch {
+      seed.notes.push(`${relative(root, f).replace(/\\/g, '/')}: could not be read`)
+    }
+  }
   for (const f of files) {
     const b = basename(f).toLowerCase()
     if (/^(docker-)?compose(\.[\w-]+)?\.ya?ml$/.test(b)) {
       seed.files.push(f)
-      await fromCompose(root, f, seed)
+      await each(f, () => fromCompose(root, f, seed))
     }
   }
   for (const f of files) {
     if (!/\.ya?ml$/i.test(f) || /compose/i.test(basename(f))) continue
     if (/[\\/](k8s|kubernetes|manifests|deploy|charts|helm|kustomize|infra|ops)[\\/]/i.test(f)) {
       seed.files.push(f)
-      await fromK8s(root, f, seed)
+      await each(f, () => fromK8s(root, f, seed))
     }
   }
   await fromManifests(root, files, seed)

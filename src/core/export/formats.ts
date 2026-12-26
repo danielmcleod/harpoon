@@ -86,8 +86,8 @@ function diagramIds(m: Model, taken = new Set<string>()): (id: string) => string
 }
 
 const mlabel = (s: string): string => s.replace(/"/g, "'").replace(/[\r\n]+/g, ' ')
-/** Sequence diagrams end a statement at ";": write it as its entity. */
-const mtext = (s: string): string => mlabel(s).replace(/;/g, '#59;')
+/** Sequence diagrams end a statement at ";" and start a comment at "#": write both as entities. */
+const mtext = (s: string): string => mlabel(s).replace(/[#;]/g, (c) => (c === '#' ? '#35;' : '#59;'))
 
 export function mermaidFlowchart(m: Model): string {
   const lines = ['flowchart LR']

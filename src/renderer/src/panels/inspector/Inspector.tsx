@@ -1,5 +1,6 @@
 // The right panel: whatever is selected (service, connector, boundary, several nodes) or the project overview.
 // A selected feature opens a second column with its technical contract (master/detail).
+import { useCanEditDiagram } from '../../state/editable.ts'
 import { useStore } from '../../state/store.ts'
 import { useModel } from '../../canvas/useScene.ts'
 import { BoundaryInspector } from './BoundaryInspector.tsx'
@@ -13,7 +14,7 @@ export function Inspector(): React.JSX.Element {
   const model = useModel()
   const sel = useStore((s) => s.ui.selection)
   const featureId = useStore((s) => s.ui.featureId)
-  const readOnly = useStore((s) => s.ui.mode !== 'edit')
+  const readOnly = !useCanEditDiagram()
 
   const nodeId = sel?.kind === 'node' && sel.ids.length === 1 ? sel.ids[0] : undefined
   const node = nodeId !== undefined ? model.nodes[nodeId] : undefined

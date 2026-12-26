@@ -74,6 +74,13 @@ describe('project lifecycle', () => {
     const reopened = ok<ProjectView>(await core.invoke('project.open', { dir: root }))
     expect(reopened.model.nodes['a']?.name).toBe('Renamed outside')
   })
+
+  it('reopening the open project keeps edits that were not saved yet', async () => {
+    const { core, root } = await setup()
+    ok(await core.invoke('project.create', { dir: root, name: 'Again' }))
+    ok(await core.invoke('project.apply', { ops: [{ op: 'addNode', node: { id: 'a', name: 'A' }, at: { q: 0, r: 0 } }] }))
+    expect(Object.keys(ok<ProjectView>(await core.invoke('project.open', { dir: root })).model.nodes)).toEqual(['a'])
+  })
 })
 
 describe('local designs (no repository)', () => {

@@ -4,12 +4,13 @@ import { CircleAlert, FolderInput, Info, Sparkles, TriangleAlert, Wrench } from 
 import { useMemo, useState } from 'react'
 import { lintModel } from '@shared/model/lint.ts'
 import type { Problem, Severity } from '@shared/model/lint.ts'
+import type { Model } from '@shared/model/schema.ts'
 import { moveAllStraysOps, quickFix } from '@shared/model/quickfix.ts'
 import { Button } from '../components/ui/Button.tsx'
 import { cn } from '../lib/cn.ts'
 import { isViewer } from '../lib/viewer.ts'
 import { edit, select, setMode, toast } from '../state/actions.ts'
-import { setUi, useStore } from '../state/store.ts'
+import { setUi } from '../state/store.ts'
 import { useModel } from '../canvas/useScene.ts'
 import { reveal } from './ArchitectureTree.tsx'
 import { problemsAbout, resolveAll, resolveWithAi } from '../ai/resolve.ts'
@@ -22,18 +23,23 @@ const ICON: Record<Severity, { icon: typeof Info; cls: string }> = {
   info: { icon: Info, cls: 'text-info' },
 }
 
-export function useProblems(): ReturnType<typeof lintModel> {
+const checked = new WeakMap<Model, Problem[]>()
+
+/** The model's problems, worked out once for all the panels that show them. */
+export function useProblems(): Problem[] {
   const model = useModel()
-  return useMemo(() => lintModel(model), [model])
+  let found = checked.get(model)
+  if (found === undefined) checked.set(model, (found = lintModel(model)))
+  return found
 }
 
 /** A stable key for a problem (ticks survive edits that leave it in place). */
 export const problemKey = (p: Problem): string => `${p.code}|${p.nodeId ?? ''}|${p.connectorId ?? ''}|${p.boundaryId ?? ''}|${p.flowId ?? ''}|${p.message}`
 
-export function Problems(): React.JSX.Element {
+export function Problems({ readOnly }: { readOnly: boolean }): React.JSX.Element {
   const model = useModel()
   const problems = useProblems()
-  const editable = useStore((s) => s.ui.mode === 'edit')
+  const editable = !readOnly
   const [ticked, setTicked] = useState<Set<string>>(new Set())
   if (problems.length === 0) return <p className="text-xs text-muted-foreground">No problems found.</p>
   const chosen = problems.filter((p) => ticked.has(problemKey(p)))

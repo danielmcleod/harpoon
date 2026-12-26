@@ -1,4 +1,5 @@
 // Edits on the current selection (Delete key, inspector buttons, context menu).
+import { canEditDiagram } from '../state/editable.ts'
 import { removeNodeOps } from '@shared/model/ops.ts'
 import type { Op } from '@shared/model/ops.ts'
 import { edit, select, toast } from '../state/actions.ts'
@@ -8,7 +9,7 @@ export function deleteSelection(): void {
   const s = getState()
   const m = s.project?.model
   const sel = s.ui.selection
-  if (m === undefined || sel === null || s.ui.mode !== 'edit') return
+  if (m === undefined || sel === null || !canEditDiagram()) return
   const ops: Op[] = []
   if (sel.kind === 'node') {
     const seen = new Set<string>()

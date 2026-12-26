@@ -156,9 +156,9 @@ export function DecisionsView(): React.JSX.Element {
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
         {set !== undefined ? (
-          <CompareView set={set} />
+          <CompareView key={set.id} set={set} />
         ) : rec !== undefined ? (
-          <DecisionEditor rec={rec} />
+          <DecisionEditor key={rec.id} rec={rec} />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
             <Scale className="size-8" />

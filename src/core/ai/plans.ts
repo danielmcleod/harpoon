@@ -1,5 +1,6 @@
 // Implementation plans saved as Markdown files: `<plans folder>/<yyyy-mm-dd>-<slug>.md`. The folder is a setting on
 // this machine (default `.harpoon/plans` in the project): a relative one stays inside the project folder.
+import { localDay } from '../../shared/dates.ts'
 import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { HarpoonError } from '../errors.ts'
@@ -30,7 +31,7 @@ export async function plansFolder(root: string, setting: string): Promise<string
  */
 export async function savePlanFile(o: { root: string; plansDir: string; title: string; markdown: string; now?: Date }): Promise<string> {
   const dir = await plansFolder(o.root, o.plansDir)
-  const base = `${(o.now ?? new Date()).toISOString().slice(0, 10)}-${slugify(o.title)}`
+  const base = `${localDay(o.now)}-${slugify(o.title)}`
   const body = o.markdown.endsWith('\n') ? o.markdown : `${o.markdown}\n`
   for (let n = 1; n < 100; n++) {
     const file = join(dir, `${base}${n === 1 ? '' : `-${n}`}.md`)

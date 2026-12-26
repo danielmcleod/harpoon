@@ -44,7 +44,10 @@ function nodeSection(m: Model, n: HxNode, depth: number): string[] {
     for (const f of n.features) {
       if (f.contract === null || f.contract.body.trim() === '') continue
       const lang = f.contract.kind === 'proto' ? 'protobuf' : f.contract.kind === 'openapi' ? 'yaml' : f.contract.kind === 'json-schema' ? 'json' : f.contract.kind === 'graphql' ? 'graphql' : ''
-      out.push(`**${f.name}**`, '', `\`\`\`${lang}`, f.contract.body.trim(), '```', '')
+      const body = f.contract.body.trim()
+      // Longer than any run of backticks inside, so the contract cannot end its own block.
+      const fence = '`'.repeat(Math.max(3, ...[...body.matchAll(/`+/g)].map((x) => x[0].length + 1)))
+      out.push(`**${f.name}**`, '', `${fence}${lang}`, body, fence, '')
     }
   }
   const { upstream, downstream } = subtreeNeighbours(m, n.id)
@@ -133,12 +136,35 @@ export function governanceSections(m: Model): string[] {
         ...nodes.filter((n) => n.phase === p.id).map((n) => `- ${n.status === 'deprecated' || n.status === 'removed' ? 'Retire' : 'Add'} **${n.name}** (${KIND_INFO[n.kind].label.toLowerCase()})`),
         ...Object.values(m.connectors)
           .filter((c) => c.phase === p.id)
-          .map((c) => `- Connect ${m.nodes[c.source]?.name ?? c.source} → ${m.nodes[c.target]?.name ?? c.target} (${c.channelA.protocol})`),
+          .map((c) => `- ${c.status === 'deprecated' || c.status === 'removed' ? 'Disconnect' : 'Connect'} ${m.nodes[c.source]?.name ?? c.source} → ${m.nodes[c.target]?.name ?? c.target} (${c.channelA.protocol})`),
       ]
       out.push(...(items.length > 0 ? items : ['- Nothing assigned yet.']), '')
     }
   }
   return out
+}
+
+/** What an update changes, with the new values ("set techStack to Rust, clear owner"). */
+function patchText(m: Model, patch: object, nm: (id: string) => string): string {
+  const value = (k: string, v: unknown): string => {
+    if (typeof v === 'string') {
+      if (k === 'parentId' || k === 'source' || k === 'target') return `**${nm(v)}**`
+      if (k === 'team') return m.meta.teams.find((t) => t.id === v)?.name ?? v
+      if (k === 'phase') return m.meta.phases.find((x) => x.id === v)?.name ?? v
+      return v.replace(/\s*\n\s*/g, ' ')
+    }
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v.join(', ')
+    return `\`${JSON.stringify(v)}\``
+  }
+  const parts = Object.entries(patch)
+    // Working notes and where the change came from are not work to do.
+    .filter(([k]) => k !== 'provenance' && k !== 'notes')
+    .map(([k, v]) => {
+      if (v === null || v === '' || (Array.isArray(v) && v.length === 0)) return `clear ${k}`
+      if (k === 'features' && Array.isArray(v)) return `features should be ${v.map((f: { name: string; protocol?: string | null; endpoint?: string | null }) => `${f.name}${f.endpoint ? ` (${[f.protocol, f.endpoint].filter(Boolean).join(' ')})` : ''}`).join(', ')}`
+      return `set ${k} to ${value(k, v)}`
+    })
+  return parts.length === 0 ? 'nothing to build (notes only)' : parts.join('; ')
 }
 
 /** A build brief for a proposal (or any op list): what to create and change, in implementation order. */
@@ -178,10 +204,10 @@ export function implementationBrief(m: Model, p: Pick<Proposal, 'title' | 'ratio
   if (changes.length > 0) {
     out.push('## Change', '')
     for (const o of changes) {
-      if (o.op === 'updateNode') out.push(`- [ ] ${nm(o.id)}: update ${Object.keys(o.patch).join(', ')}.`)
+      if (o.op === 'updateNode') out.push(`- [ ] ${nm(o.id)}: ${patchText(m, o.patch, nm)}.`)
       else if (o.op === 'updateConnector') {
         const c = m.connectors[o.id]
-        out.push(`- [ ] ${c !== undefined ? `${nm(c.source)} → ${nm(c.target)}` : o.id}: update ${Object.keys(o.patch).join(', ')}.`)
+        out.push(`- [ ] ${c !== undefined ? `${nm(c.source)} → ${nm(c.target)}` : o.id}: ${patchText(m, o.patch, nm)}.`)
       }
     }
     out.push('')
@@ -189,7 +215,10 @@ export function implementationBrief(m: Model, p: Pick<Proposal, 'title' | 'ratio
   const removals = p.ops.filter((o) => o.op === 'removeNode' || o.op === 'removeConnector')
   if (removals.length > 0) {
     out.push('## Retire', '')
-    for (const o of removals) if (o.op === 'removeNode') out.push(`- [ ] ${nm(o.id)}`)
+    for (const o of removals) {
+      const c = o.op === 'removeConnector' ? m.connectors[o.id] : undefined
+      out.push(o.op === 'removeNode' ? `- [ ] ${nm(o.id)}` : `- [ ] Disconnect ${c !== undefined ? `${nm(c.source)} → ${nm(c.target)} (${c.channelA.protocol})` : o.id}`)
+    }
     out.push('')
   }
   if (p.risks !== null && p.risks.trim() !== '') out.push('## Risks', '', p.risks.trim(), '')

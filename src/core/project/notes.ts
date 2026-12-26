@@ -19,7 +19,7 @@ const NoteItemZ = z.object({
   done: z.boolean().default(false),
 })
 const FrontZ = z.object({
-  title: z.string().max(300).catch('Untitled'),
+  title: z.union([z.string(), z.number().transform(String)]).pipe(z.string().max(300)).catch('Untitled'),
   date: z.string().max(20).nullable().catch(null).default(null),
   attendees: z.array(z.string().max(200)).max(100).catch([]).default([]),
   summary: z.string().max(20_000).catch('').default(''),
@@ -37,28 +37,49 @@ export function safeNotePath(path: string): string {
   return p
 }
 
-export function parseNote(text: string): { meta: NoteFrontMatter; body: string } {
+type Yaml = Record<string, unknown>
+
+/** The note's front matter as written (null: it has none that can be read) and the text after it. */
+function splitNote(text: string): { front: Yaml | null; body: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text)
-  let raw: unknown = {}
-  if (m !== null) {
-    try {
-      raw = parse(m[1] ?? '') ?? {}
-    } catch {
-      raw = {}
-    }
+  if (m === null) return { front: null, body: text }
+  let raw: unknown
+  try {
+    raw = parse(m[1] ?? '') ?? {}
+  } catch {
+    raw = null
   }
-  const meta = FrontZ.parse(raw)
-  return { meta, body: m === null ? text : text.slice(m[0].length).replace(/^\r?\n/, '') }
+  // Broken YAML, or two `---` rules around plain text: the text is the note's, and stays in it.
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { front: null, body: text }
+  return { front: raw as Yaml, body: text.slice(m[0].length).replace(/^\r?\n/, '') }
 }
 
-export function serializeNote(meta: NoteFrontMatter, body: string): string {
-  // Only what is set, so hand-written notes stay tidy.
+export function parseNote(text: string): { meta: NoteFrontMatter; body: string } {
+  const { front, body } = splitNote(text)
+  return { meta: FrontZ.parse(front ?? {}), body }
+}
+
+/** Only what is set, so hand-written notes stay tidy. */
+function frontOf(meta: NoteFrontMatter): Yaml {
   const fm: Record<string, unknown> = { title: meta.title }
   if (meta.date !== null) fm['date'] = meta.date
   if (meta.cadence !== null) fm['cadence'] = meta.cadence
   if (meta.attendees.length > 0) fm['attendees'] = meta.attendees
   if (meta.summary.trim() !== '') fm['summary'] = meta.summary
   if (meta.items.length > 0) fm['items'] = meta.items
+  return fm
+}
+
+/** What a note's front matter holds that Harpoon does not read (its own keys, a value of another shape): saving keeps it. */
+export function foreignFront(text: string): Yaml {
+  const { front } = splitNote(text)
+  if (front === null) return {}
+  const read = frontOf(FrontZ.parse(front))
+  return Object.fromEntries(Object.entries(front).filter(([k]) => !Object.hasOwn(read, k)))
+}
+
+export function serializeNote(meta: NoteFrontMatter, body: string, foreign: Yaml = {}): string {
+  const fm = { ...foreign, ...frontOf(meta) }
   return `---\n${stringify(fm, { lineWidth: 0 }).trimEnd()}\n---\n\n${body.replace(/^\n+/, '')}`
 }
 
@@ -133,7 +154,8 @@ async function writeDoc(root: string, path: string, meta: NoteFrontMatter, body:
   await assertNoLinks(root, safeNotePath(path))
   await mkdir(dirname(file), { recursive: true })
   await assertNoLinks(root, safeNotePath(path))
-  await writeFileAtomic(file, serializeNote(meta, body), { mode: 0o644 })
+  const before = await readFile(file, 'utf8').catch(() => '')
+  await writeFileAtomic(file, serializeNote(meta, body, foreignFront(before)), { mode: 0o644 })
 }
 
 export async function writeNote(root: string, path: string, meta: NoteFrontMatter, body: string): Promise<void> {
@@ -145,6 +167,17 @@ export async function deleteNote(root: string, path: string): Promise<void> {
   await assertNoLinks(root, p)
   if (p.endsWith(SERIES_FILE)) await rm(join(notesDir(root), dirname(p)), { recursive: true, force: true })
   else await rm(join(notesDir(root), p), { force: true })
+}
+
+/** The meeting files among `files`, oldest first; `2026-10-01-2.md` is the second meeting of that day. */
+function meetingFiles(files: readonly string[]): string[] {
+  const key = (f: string): [string, number] => [f.slice(0, 10), Number(/^\d{4}-\d{2}-\d{2}-(\d+)\.md$/.exec(f)?.[1] ?? 1)]
+  return files
+    .filter((f) => /^\d{4}-\d{2}-\d{2}(-\d+)?\.md$/.test(f))
+    .sort((a, b) => {
+      const [x, y] = [key(a), key(b)]
+      return x[0] === y[0] ? x[1] - y[1] : x[0] < y[0] ? -1 : 1
+    })
 }
 
 const metaOf = (d: NoteDoc): NoteMeta => ({
@@ -165,7 +198,7 @@ export async function notesIndex(root: string): Promise<NoteIndex> {
   for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
     if (!e.isDirectory() || !/^[a-z0-9][a-z0-9-]{0,60}$/.test(e.name)) continue
     const head = await readDoc(root, `${e.name}/${SERIES_FILE}`)
-    const files = (await readdir(join(dir, e.name)).catch(() => [] as string[])).filter((f) => /^\d{4}-\d{2}-\d{2}(-\d+)?\.md$/.test(f)).sort().reverse()
+    const files = meetingFiles(await readdir(join(dir, e.name)).catch(() => [] as string[])).reverse()
     const entries: NoteMeta[] = []
     for (const f of files) {
       const d = await readDoc(root, `${e.name}/${f}`)
@@ -181,14 +214,14 @@ export async function notesTasksAndMentions(root: string): Promise<{ tasks: Note
   const idx = await notesIndex(root)
   const paths = [...(idx.project !== null ? ['project.md'] : []), ...idx.series.flatMap((s) => s.entries.map((e) => e.path))]
   const tasks: NoteTask[] = []
-  const mentions: Record<string, { path: string; title: string }[]> = {}
+  const mentions = new Map<string, { path: string; title: string }[]>()
   for (const p of paths) {
     const d = await readDoc(root, p)
     if (d === null) continue
     for (const t of tasksIn(d.body)) tasks.push({ path: p, title: d.meta.title, date: d.meta.date, ...t })
-    for (const id of mentionsIn(d.body)) (mentions[id] ??= []).push({ path: p, title: d.meta.title })
+    for (const id of mentionsIn(d.body)) mentions.set(id, [...(mentions.get(id) ?? []), { path: p, title: d.meta.title }])
   }
-  return { tasks, mentions }
+  return { tasks, mentions: Object.fromEntries(mentions) }
 }
 
 // Built from lines so the empty bullet and task keep their trailing space (editors strip it from source).
@@ -211,17 +244,19 @@ export async function createSeries(root: string, o: { title: string; cadence: st
 export async function createEntry(root: string, seriesId: string, o: { date: string; title?: string; body?: string }): Promise<string> {
   if (!/^[a-z0-9][a-z0-9-]{0,60}$/.test(seriesId)) throw new HarpoonError('VALIDATION', 'Bad series id.')
   const head = await readDoc(root, `${seriesId}/${SERIES_FILE}`)
-  const files = (await readdir(join(notesDir(root), seriesId)).catch(() => [] as string[])).filter((f) => /^\d{4}-\d{2}-\d{2}(-\d+)?\.md$/.test(f)).sort()
+  const files = meetingFiles(await readdir(join(notesDir(root), seriesId)).catch(() => [] as string[]))
   let name = `${o.date}.md`
   for (let i = 2; files.includes(name); i++) name = `${o.date}-${i}.md`
-  const prev = files.at(-1)
+  // The meeting before this one, also when it is added for a date in the past.
+  const prev = files.findLast((f) => f.slice(0, 10) <= o.date)
   const carried = prev === undefined ? [] : tasksIn((await readDoc(root, `${seriesId}/${prev}`))?.body ?? '').filter((t) => !t.done)
   let body = o.body ?? MEETING_TEMPLATE
   if (carried.length > 0) {
     const lines = carried.map((t) => `- [ ] ${t.text.replace(/\s*\(carried over\)$/, '')} (carried over)`).join('\n')
-    body = body.includes('## Action items') ? body.replace(/## Action items\n(- \[ \] ?\n)?/, `## Action items\n${lines}\n${BLANK_TASK}\n`) : `${body.trimEnd()}\n\n## Action items\n${lines}\n`
+    body = body.includes('## Action items') ? body.replace(/## Action items\n(- \[ \] ?\n)?/, () => `## Action items\n${lines}\n${BLANK_TASK}\n`) : `${body.trimEnd()}\n\n## Action items\n${lines}\n`
   }
-  if (head !== null && head.meta.attendees.length > 0) body = body.replace('## Attendees\n', `## Attendees\n${head.meta.attendees.join(', ')}\n`)
+  const attendees = head?.meta.attendees ?? []
+  if (attendees.length > 0) body = body.replace('## Attendees\n', () => `## Attendees\n${attendees.join(', ')}\n`)
   const path = `${seriesId}/${name}`
   await writeNote(root, path, { title: o.title ?? `${head?.meta.title ?? seriesId} · ${o.date}`, date: o.date, attendees: head?.meta.attendees ?? [], summary: '', items: [], cadence: null }, body)
   return path

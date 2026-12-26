@@ -1,5 +1,6 @@
 // The architecture tree: every node by hierarchy. Click selects and brings the node into view (expanding its
 // containers); double-click opens it (focus); in the editor, drag a row onto another to move it inside.
+import { useCanEditDiagram } from '../state/editable.ts'
 import { ChevronRight, Lock, Maximize2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { coordKey, nearestFreeCell } from '@shared/geometry/hex.ts'
@@ -45,7 +46,7 @@ export function reveal(m: Model, id: string): void {
 export function ArchitectureTree(): React.JSX.Element {
   const model = useModel()
   const selection = useStore((s) => s.ui.selection)
-  const editable = useStore((s) => s.ui.mode === 'edit')
+  const editable = useCanEditDiagram()
   const search = useStore((s) => s.ui.search.trim().toLowerCase())
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [dropTarget, setDropTarget] = useState<string | null>(null)

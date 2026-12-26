@@ -1,6 +1,6 @@
 // Small per-project collections kept beside the model, one JSON file per item under `.harpoon/<kind>/`, so they are
 // versioned with the project: saved views (presentation scenes), simulator scenarios, saved table views.
-import { readdir, readFile, rm } from 'node:fs/promises'
+import { lstat, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { HarpoonError } from '../errors.ts'
@@ -126,10 +126,17 @@ const SPECS: { [K in CollectionKind]: Spec<K> } = {
 
 const dirOf = (root: string, kind: CollectionKind): string => join(root, HARPOON_DIRNAME, kind)
 
+/** A repository can hold links: a collection folder that is one would read, write and delete files somewhere else. */
+async function realDirOf(root: string, kind: CollectionKind): Promise<string> {
+  const dir = dirOf(root, kind)
+  if ((await lstat(dir).catch(() => null))?.isSymbolicLink() === true) throw new HarpoonError('FORBIDDEN', `.harpoon/${kind} is a link, so it is not used.`)
+  return dir
+}
+
 export async function listCollection<K extends CollectionKind>(root: string, kind: K): Promise<CollectionItems[K][]> {
   const spec = SPECS[kind] as unknown as Spec<K>
   const dir = dirOf(root, kind)
-  const files = await readdir(dir).catch(() => [] as string[])
+  const files = await realDirOf(root, kind).then((d) => readdir(d)).catch(() => [] as string[])
   const out: CollectionItems[K][] = []
   for (const f of files.filter((x) => x.endsWith('.json'))) {
     try {
@@ -146,12 +153,12 @@ export async function listCollection<K extends CollectionKind>(root: string, kin
 export async function putCollection(root: string, kind: CollectionKind, item: unknown): Promise<CollectionItem> {
   const r = SPECS[kind].schema.safeParse(item)
   if (!r.success) throw new HarpoonError('VALIDATION', r.error.issues[0]?.message ?? 'invalid item')
-  await writeJsonAtomic(join(dirOf(root, kind), `${r.data.id}.json`), r.data, { mode: 0o644 })
+  await writeJsonAtomic(join(await realDirOf(root, kind), `${r.data.id}.json`), r.data, { mode: 0o644 })
   return r.data
 }
 
 export async function deleteCollection(root: string, kind: CollectionKind, id: string): Promise<void> {
   const parsed = IdZ.safeParse(id)
   if (!parsed.success) throw new HarpoonError('VALIDATION', 'invalid id')
-  await rm(join(dirOf(root, kind), `${parsed.data}.json`), { force: true })
+  await rm(join(await realDirOf(root, kind), `${parsed.data}.json`), { force: true })
 }

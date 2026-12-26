@@ -136,8 +136,7 @@ export class McpHost {
         void transport.close()
         void server.close()
       })
-      // The SDK's own types disagree with exactOptionalPropertyTypes (onclose?: () => void).
-      await server.connect(transport as unknown as Parameters<McpServer['connect']>[0])
+      await server.connect(transport)
       await transport.handleRequest(req, res, body)
     } catch (err) {
       this.#log.warn('mcp request failed', { err: err instanceof Error ? err.message : String(err) })

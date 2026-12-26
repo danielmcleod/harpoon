@@ -1,6 +1,7 @@
 // Notion from the main process: the Notion-ready export (a zip of pages for Notion's Markdown import), the
 // integration token (encrypted with the OS keychain via safeStorage, never written in clear), and attaching the
 // share bundle to the team's page through Notion's API.
+import { localDay } from '@shared/dates.ts'
 import { withoutNotes } from '@shared/model/governance.ts'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -63,7 +64,7 @@ export async function notionExport(core: Core, view: ExportView, png: string | n
   const decisions = await listCollection(s.root, 'decisions')
   const notes = view.includeNotes ? await notesFor(s.root) : null
   const bundle = await bundleBytes(core, view, viewerHtml)
-  const sections = notionSections({ model: view.includeNotes ? s.model : withoutNotes(s.model), decisions, notes, diagram: png !== null ? 'diagram.png' : null, bundle: bundle.name, date: new Date().toISOString().slice(0, 10) })
+  const sections = notionSections({ model: view.includeNotes ? s.model : withoutNotes(s.model), decisions, notes, diagram: png !== null ? 'diagram.png' : null, bundle: bundle.name, date: localDay() })
   const extras = [...(png !== null ? [{ name: 'diagram.png', data: Buffer.from(png, 'base64') }] : []), { name: bundle.name, data: bundle.bytes }]
   return zip(notionZip(sections, extras))
 }
@@ -76,7 +77,7 @@ export async function attachBundle(core: Core, view: ExportView, viewerHtml: str
   const pageId = notionPageId(pub.notion.pageUrl)
   if (pageId === null) throw new HarpoonError('VALIDATION', 'Set the Notion page to publish to first (Project settings → Notion).')
   const b = await bundleBytes(core, view, viewerHtml)
-  await attachFileToPage({ fetch, token, pageId, filename: b.name, contentType: 'application/zip', bytes: b.bytes, caption: `Harpoon share bundle, ${new Date().toISOString().slice(0, 10)}` })
+  await attachFileToPage({ fetch, token, pageId, filename: b.name, contentType: 'application/zip', bytes: b.bytes, caption: `Harpoon share bundle, ${localDay()}` })
   await logPublish(s.root, 'api', `Attached ${b.name}`)
   return { filename: b.name }
 }

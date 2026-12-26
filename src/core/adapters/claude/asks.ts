@@ -143,8 +143,12 @@ export function allowQuery(req: CanUseToolRequest): AllowQuery {
   const q: AllowQuery = { vendor: CLAUDE_VENDOR, kind: askKind(req.tool_name), tool: req.tool_name }
   const input = req.input
   if (SHELL.has(req.tool_name)) {
-    const cmd = str(input['command'])
-    if (cmd !== undefined) q.argv = tokens(cmd)
+    const cmd = str(input['command'])?.trim()
+    if (cmd) {
+      q.command = cmd
+      // Several lines are several commands: a vendor suggestion never covers them, only the exact text does.
+      if (!/[\r\n]/.test(cmd)) q.argv = tokens(cmd)
+    }
   } else if (PATH_TOOLS.has(req.tool_name)) {
     const p = str(input['file_path']) ?? str(input['notebook_path'])
     if (p !== undefined) q.path = p
@@ -227,11 +231,8 @@ export function allowRuleFor(
   }
   const exact = exactRuleFor(query)
   if (exact === undefined) return undefined
+  // Only the vendor's own rule strings: one built from the command could say more than the command (`*`, `)`).
   if (native.length > 0) exact.nativeRules = native
-  else if (SHELL.has(req.tool_name)) {
-    const cmd = str(req.input['command'])?.trim()
-    if (cmd && !/[\r\n]/.test(cmd)) exact.nativeRules = [`${req.tool_name}(${cmd})`]
-  }
   return exact
 }
 

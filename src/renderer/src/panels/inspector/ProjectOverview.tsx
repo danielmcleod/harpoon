@@ -47,7 +47,7 @@ export function ProjectOverview({ readOnly }: { readOnly: boolean }): React.JSX.
       </div>
 
       <Section title={`Problems (${problems.length})`} defaultOpen={problems.some((x) => x.severity !== 'info')}>
-        <Problems />
+        <Problems readOnly={readOnly} />
       </Section>
 
       <Section title={`Resilience (${resilience.filter((f) => f.severity !== 'info').length})`} defaultOpen={resilience.some((f) => f.severity === 'error')}>

@@ -179,6 +179,8 @@ export function StrataView(): React.JSX.Element {
     [layout, looks, hot, level, explode, pinned, widths, model, theme],
   )
 
+  // The canvas is there only while there is something to draw.
+  const empty = layout.decks.length === 0
   useEffect(() => {
     const canvas = canvasRef.current
     if (canvas === null) return
@@ -191,7 +193,7 @@ export function StrataView(): React.JSX.Element {
       engine.dispose()
       engineRef.current = null
     }
-  }, [])
+  }, [empty])
 
   // The first frame of a project looks at the home deck; later model edits leave the camera where it is.
   useEffect(() => {
@@ -394,7 +396,7 @@ export function StrataView(): React.JSX.Element {
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+  }, [empty])
   const onKeyDown = (e: React.KeyboardEvent): void => {
     const engine = engineRef.current
     if (engine === null || e.ctrlKey || e.metaKey || e.altKey) return
@@ -513,14 +515,20 @@ export function StrataView(): React.JSX.Element {
     }
   }, [active, layout, model])
 
-  if (layout.decks.length === 0) {
+  if (empty) {
     return (
-      <EmptyState
-        className="h-full"
-        icon={Layers}
-        title="Nothing to show in 3D yet"
-        description="Add services on the diagram; they appear here as floating levels."
-      />
+      <div className="relative h-full">
+        <EmptyState
+          className="h-full"
+          icon={Layers}
+          title="Nothing to show in 3D yet"
+          description="Add services on the diagram; they appear here as floating levels."
+        />
+        {/* An early commit may have nothing in it: this is the way on from there. */}
+        <div className="absolute bottom-8 left-1/2 -translate-x-1/2">
+          <TimeBar />
+        </div>
+      </div>
     )
   }
 
@@ -638,7 +646,7 @@ export function StrataView(): React.JSX.Element {
       <div className="absolute bottom-8 left-1/2 -translate-x-1/2">
         <TimeBar />
       </div>
-      <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 text-[11px] whitespace-nowrap text-muted-foreground">
+      <div className="pointer-events-none absolute inset-x-2 bottom-2 truncate text-center text-[11px] text-muted-foreground">
         Drag to orbit · Shift-drag to pan · Scroll to zoom · Double-click a node to go down a level
       </div>
     </div>

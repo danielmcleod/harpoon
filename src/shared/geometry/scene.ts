@@ -311,13 +311,17 @@ function addGhosts(m: Model, focusId: string, nodes: Map<string, SceneNode>, ord
   })
   list.sort((a, b) => a.angle - b.angle)
   // Keep ghosts at least ~a node apart around the ring.
-  const ringR = radius + CELL_R * 1.6
-  const minSep = (NODE_R * 2.6) / ringR
+  const gap = NODE_R * 2.6
+  const ringR = Math.max(radius + CELL_R * 1.6, (gap * list.length) / (2 * Math.PI))
+  const minSep = gap / ringR
   for (let i = 1; i < list.length; i++) {
     const prev = list[i - 1]
     const cur = list[i]
     if (prev !== undefined && cur !== undefined && cur.angle - prev.angle < minSep) cur.angle = prev.angle + minSep
   }
+  // Pushed all the way round into the first one: spread them evenly instead, in the same order.
+  const first = list[0]?.angle ?? 0
+  if ((list[list.length - 1]?.angle ?? 0) - first > 2 * Math.PI - minSep) list.forEach((g, i) => (g.angle = first + (i * 2 * Math.PI) / list.length))
   for (const g of list) {
     const c = { x: Math.cos(g.angle) * ringR, y: Math.sin(g.angle) * ringR }
     nodes.set(g.id, {

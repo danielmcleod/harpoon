@@ -85,7 +85,8 @@ function onReady(core: Core, log: Logger): void {
   const openExternal = (url: string): void => {
     shell.openExternal(url).catch((err: unknown) => log.warn('openExternal failed', { err: errorMessage(err) }))
   }
-  installHardening({ target, openExternal, log })
+  const onBlockedLink = (site: string): void => core.bus.emit({ kind: 'toast', level: 'warn', message: `Harpoon does not open links to ${site}. Copy the address into your browser instead.` })
+  installHardening({ target, openExternal, onBlockedLink, log })
   installRendererFiles({ target, protocol, readFile: (p) => readFile(p), log })
   installAppMenu(process.platform)
 

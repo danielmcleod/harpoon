@@ -120,7 +120,7 @@ export async function createCore(o: CoreOptions): Promise<Core> {
     'ai.implement': (r) => ai.implement(r),
     'ai.answer': (r) => Promise.resolve(ai.answer(r.runId, r.requestId, r.decision)),
     'ai.removeWorktree': (r) => ai.removeWorktree(r.runId),
-    'proposal.list': () => Promise.resolve(proposals.list()),
+    'proposal.list': () => proposals.loaded(),
     'proposal.accept': (r) => proposals.accept(r.id, r.opIndexes, r.asPlanned === true, r.phase ?? null),
     'proposal.discard': (r) => proposals.discard(r.id),
     'proposal.setOption': (r) => proposals.setOption(r.id, r.option),

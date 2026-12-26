@@ -23,6 +23,9 @@ export const EXTERNAL_HOSTS: readonly string[] = [
   'atlassian.net',
   'gitlab.com',
   'dev.azure.com',
+  // The project's own Notion page (Settings → Notion).
+  'notion.so',
+  'notion.com',
 ]
 
 /**

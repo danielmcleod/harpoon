@@ -1,4 +1,5 @@
 // The open project's notes: the notebook index, tasks and mentions across notes; reloaded when notes change.
+import { localDay } from '@shared/dates.ts'
 import { create } from 'zustand'
 import type { NoteIndex, NoteTask } from '@shared/ipc.ts'
 import { invoke } from '../ipc/client.ts'
@@ -32,4 +33,4 @@ export function notesChanged(path: string | null): void {
   void loadNotes()
 }
 
-export const todayIso = (): string => new Date().toISOString().slice(0, 10)
+export const todayIso = (): string => localDay()

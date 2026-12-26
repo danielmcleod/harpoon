@@ -278,8 +278,8 @@ export function levelScore(m: Model, parentId: string | null, cells: ReadonlyMap
   return scorePositions(p, levelPositions(p, cells), cells)
 }
 
-/** ELK's layered layout of the level, snapped to free hex cells in reading order; mirrored left↔right if asked. */
-function elkSeed(p: LevelProblem, around: Point, mirror: boolean): Map<string, HexCoord> {
+/** ELK's layered layout of the level. */
+function elkPositions(p: LevelProblem): Map<string, Point> {
   const boxes = p.ids.map((id) => {
     const d = 2 * (p.radius.get(id) ?? NODE_R)
     return { id, width: d, height: d }
@@ -292,10 +292,14 @@ function elkSeed(p: LevelProblem, around: Point, mirror: boolean): Map<string, H
     anchorBoxes.add(box)
     edges.push(an.outgoing ? [an.id, box] : [box, an.id])
   }
-  const pos = elkLayered([...boxes, ...[...anchorBoxes].map((id) => ({ id, width: 40, height: 40 }))], edges, {
+  return elkLayered([...boxes, ...[...anchorBoxes].map((id) => ({ id, width: 40, height: 40 }))], edges, {
     node: SQRT3 * CELL_R - 2 * NODE_R,
     layer: 3 * CELL_R - 2 * NODE_R,
   })
+}
+
+/** A layout snapped to free hex cells in reading order; mirrored left↔right if asked. */
+function snapSeed(p: LevelProblem, pos: ReadonlyMap<string, Point>, around: Point, mirror: boolean): Map<string, HexCoord> {
   const placed = p.ids.map((id) => ({ id, at: pos.get(id) ?? { x: 0, y: 0 } }))
   let cx = 0
   let cy = 0
@@ -338,7 +342,7 @@ function refine(p: LevelProblem, seed: ReadonlyMap<string, HexCoord>, movable: R
       let bestCell: HexCoord | null = null
       let i = 0
       for (const cand of hexSpiral(here)) {
-        if (++i > NEIGHBOURHOOD) break
+        if (++i > NEIGHBOURHOOD || now() > deadline) break
         if (cand.q === here.q && cand.r === here.r) continue
         const other = occupied.get(coordKey(cand))
         if (other !== undefined && !movable.has(other)) continue
@@ -361,7 +365,7 @@ function refine(p: LevelProblem, seed: ReadonlyMap<string, HexCoord>, movable: R
       if (now() > deadline) break
     }
     for (let a = 0; a < ids.length && now() < deadline; a++) {
-      for (let b = a + 1; b < ids.length; b++) {
+      for (let b = a + 1; b < ids.length && now() < deadline; b++) {
         const x = ids[a] as string
         const y = ids[b] as string
         const cx = cells.get(x)
@@ -411,7 +415,8 @@ export function arrangeLevel(m: Model, parentId: string | null, o: ArrangeOption
         x += px.x / current.size
         y += px.y / current.size
       }
-      seeds.push(elkSeed(p, { x, y }, false), elkSeed(p, { x, y }, true))
+      const pos = elkPositions(p)
+      seeds.push(snapSeed(p, pos, { x, y }, false), snapSeed(p, pos, { x, y }, true))
     }
   } else {
     // New nodes among fixed ones: start each next to what it connects to.

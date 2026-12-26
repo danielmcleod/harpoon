@@ -4,24 +4,24 @@
 import type { Table } from '@tanstack/react-table'
 import { DropdownMenu } from 'radix-ui'
 import { Bookmark, Columns3, Download, Search, Sparkles, Trash2, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTable, TableTab } from '@shared/ipc.ts'
 import { TABLE_TABS } from '@shared/ipc.ts'
 import { dataClassCatalog, phasesInOrder } from '@shared/model/governance.ts'
 import { uniqueId } from '@shared/model/ids.ts'
-import { lintModel } from '@shared/model/lint.ts'
+import { useProblems } from '../panels/Problems.tsx'
 import type { Problem } from '@shared/model/lint.ts'
 import { resolveWithAi } from '../ai/resolve.ts'
 import { AI_NOTE_SHORT } from '../ai/AiNote.tsx'
 import type { Op } from '@shared/model/ops.ts'
 import { STATUSES } from '@shared/model/schema.ts'
-import type { Status } from '@shared/model/schema.ts'
+import type { Model, Status } from '@shared/model/schema.ts'
 import { Button } from '../components/ui/Button.tsx'
 import { cn } from '../lib/cn.ts'
 import { invoke } from '../ipc/client.ts'
 import { edit, select, toast } from '../state/actions.ts'
 import { setUi, useStore } from '../state/store.ts'
-import { useModel } from '../canvas/useScene.ts'
+import { modelNow, useModel } from '../canvas/useScene.ts'
 import { reveal } from '../panels/ArchitectureTree.tsx'
 import { STATUS_LABEL } from '../panels/inspector/NodeInspector.tsx'
 import { changeColumns, connectorColumns, dataColumns, endpointColumns, problemColumns, serviceColumns } from './columns.tsx'
@@ -49,17 +49,40 @@ export function showOnCanvas(kind: 'node' | 'connector', id: string): void {
   }
 }
 
+function entityName(m: Model, kind: string, id: string | null): string {
+  if (id === null) return m.meta.name
+  if (kind === 'node') return m.nodes[id]?.name ?? id
+  if (kind === 'connector') {
+    const c = m.connectors[id]
+    return c === undefined ? id : `${m.nodes[c.source]?.name ?? c.source} → ${m.nodes[c.target]?.name ?? c.target}`
+  }
+  if (kind === 'boundary') return m.boundaries[id]?.name ?? id
+  return m.flows[id]?.name ?? id
+}
+
 export function TablesView(): React.JSX.Element {
   const model = useModel()
   const tab = useTables((s) => s.tab)
   const editable = useStore((s) => s.ui.mode === 'edit')
   const selection = useStore((s) => s.ui.selection)
   const featureId = useStore((s) => s.ui.featureId)
-  const problems = useMemo(() => lintModel(model), [model])
-  const ctx: ColumnCtx = { model, editable, showOnCanvas }
+  const problems = useProblems()
+  // The same columns from render to render: new ones would rebuild every cell, and a half-typed value with it, on
+  // each change to the model. They read the model when they need it.
+  const columns = useMemo(() => {
+    const ctx: ColumnCtx = {
+      get model() {
+        return modelNow()
+      },
+      editable,
+      showOnCanvas,
+    }
+    return { services: serviceColumns(ctx), connectors: connectorColumns(ctx), endpoints: endpointColumns(ctx), data: dataColumns(ctx), changes: changeColumns(ctx), problems: problemColumns(ctx) }
+  }, [editable])
   // The live table of the open tab (the toolbar reads its columns and rows).
-  const [table, setTable] = useState<Table<{ id: string }> | null>(null)
-  const onTable = useCallback(<T,>(t: Table<T>): void => setTable(t as unknown as Table<{ id: string }>), [])
+  // Wrapped: it stays the same object while its rows change, and the toolbar has to follow.
+  const [live, setLive] = useState<{ table: Table<{ id: string }> } | null>(null)
+  const onTable = useCallback(<T,>(t: Table<T>): void => setLive({ table: t as unknown as Table<{ id: string }> }), [])
   const sel = (kind: 'node' | 'connector' | 'boundary', id: string): boolean => selection?.kind === kind && selection.ids.includes(id)
   const selectEntity = (kind: 'node' | 'connector' | 'boundary', id: string): void => select({ kind, ids: [id] })
 
@@ -70,6 +93,7 @@ export function TablesView(): React.JSX.Element {
       endpoints: endpointRows(model),
       data: dataRows(model),
       changes: changeRows(model),
+      problems: problemRows(problems).map((p) => ({ ...p, entityName: entityName(model, p.entity, p.entityId) })),
     }),
     [model, problems],
   )
@@ -92,7 +116,7 @@ export function TablesView(): React.JSX.Element {
         <DataTable
           tab={tab}
           data={rows.services}
-          columns={serviceColumns(ctx)}
+          columns={columns.services}
           isActive={(r) => sel('node', r.id)}
           onRowClick={(r) => selectEntity('node', r.id)}
           onRowDoubleClick={(r, row) => (row.getCanExpand() ? row.toggleExpanded() : showOnCanvas('node', r.id))}
@@ -101,14 +125,14 @@ export function TablesView(): React.JSX.Element {
       )
       break
     case 'connectors':
-      body = <DataTable tab={tab} data={rows.connectors} columns={connectorColumns(ctx)} isActive={(r) => sel('connector', r.id)} onRowClick={(r) => selectEntity('connector', r.id)} onRowDoubleClick={(r) => showOnCanvas('connector', r.id)} onTable={onTable} />
+      body = <DataTable tab={tab} data={rows.connectors} columns={columns.connectors} isActive={(r) => sel('connector', r.id)} onRowClick={(r) => selectEntity('connector', r.id)} onRowDoubleClick={(r) => showOnCanvas('connector', r.id)} onTable={onTable} />
       break
     case 'endpoints':
       body = (
         <DataTable
           tab={tab}
           data={rows.endpoints}
-          columns={endpointColumns(ctx)}
+          columns={columns.endpoints}
           isActive={(r) => sel('node', r.nodeId) && featureId === r.featureId}
           onRowClick={(r) => {
             select({ kind: 'node', ids: [r.nodeId] })
@@ -120,14 +144,14 @@ export function TablesView(): React.JSX.Element {
       )
       break
     case 'data':
-      body = <DataTable tab={tab} data={rows.data} columns={dataColumns(ctx)} isActive={(r) => sel(r.entity, r.entityId)} onRowClick={(r) => selectEntity(r.entity, r.entityId)} onRowDoubleClick={(r) => showOnCanvas(r.entity, r.entityId)} onTable={onTable} />
+      body = <DataTable tab={tab} data={rows.data} columns={columns.data} isActive={(r) => sel(r.entity, r.entityId)} onRowClick={(r) => selectEntity(r.entity, r.entityId)} onRowDoubleClick={(r) => showOnCanvas(r.entity, r.entityId)} onTable={onTable} />
       break
     case 'changes':
       body = (
         <DataTable
           tab={tab}
           data={rows.changes}
-          columns={changeColumns(ctx)}
+          columns={columns.changes}
           isActive={(r) => (r.entity === 'connector' ? sel('connector', r.entityId) : sel('node', r.nodeId ?? r.entityId))}
           onRowClick={(r) => {
             if (r.entity === 'connector') selectEntity('connector', r.entityId)
@@ -142,21 +166,11 @@ export function TablesView(): React.JSX.Element {
       )
       break
     case 'problems': {
-      const name = (k: string, id: string | null): string => {
-        if (id === null) return model.meta.name
-        if (k === 'node') return model.nodes[id]?.name ?? id
-        if (k === 'connector') {
-          const c = model.connectors[id]
-          return c === undefined ? id : `${model.nodes[c.source]?.name ?? c.source} → ${model.nodes[c.target]?.name ?? c.target}`
-        }
-        if (k === 'boundary') return model.boundaries[id]?.name ?? id
-        return model.flows[id]?.name ?? id
-      }
       body = (
         <DataTable
           tab={tab}
-          data={problemRows(problems).map((p) => ({ ...p, entityName: name(p.entity, p.entityId) }))}
-          columns={problemColumns(ctx)}
+          data={rows.problems}
+          columns={columns.problems}
           isActive={(r) => r.entityId !== null && (r.entity === 'node' || r.entity === 'connector' || r.entity === 'boundary') && sel(r.entity, r.entityId)}
           onRowClick={(r) => {
             if (r.entityId !== null && (r.entity === 'node' || r.entity === 'connector' || r.entity === 'boundary')) selectEntity(r.entity, r.entityId)
@@ -177,7 +191,7 @@ export function TablesView(): React.JSX.Element {
   return (
     <div className="flex h-full min-h-0 flex-col bg-popover">
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
-        <div role="tablist" aria-label="Tables" className="flex items-center gap-0.5">
+        <div role="tablist" aria-label="Tables" className="flex min-w-0 flex-wrap items-center gap-0.5">
           {VIEW_TABS.map((t) => (
             <button
               key={t}
@@ -193,7 +207,7 @@ export function TablesView(): React.JSX.Element {
           ))}
         </div>
         <span className="flex-1" />
-        {tab !== 'matrix' && <Toolbar tab={tab} table={table} />}
+        {tab !== 'matrix' && <Toolbar tab={tab} table={live?.table ?? null} />}
       </div>
       {tab !== 'matrix' && <BulkBar tab={tab} editable={editable} />}
       <div key={tab} className="flex min-h-0 flex-1 flex-col">
@@ -229,9 +243,12 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
     else if (r.value !== null) toast(`Saved ${r.value}`, 'info')
   }
 
-  const saveView = async (): Promise<void> => {
-    const name = window.prompt('Name this table view', `${TAB_LABEL[tab]} view`)
-    if (name === null || name.trim() === '') return
+  // Asked for in the toolbar: Electron has no window.prompt.
+  const [naming, setNaming] = useState<string | null>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const saveView = async (name: string): Promise<void> => {
+    setNaming(null)
+    if (name.trim() === '') return
     const id = uniqueId(name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'table', (x) => saved.some((v) => v.id === x))
     const r = await invoke('collection.put', { kind: 'tables', item: toSaved(id, name.trim(), tab, s) })
     if (!r.ok) toast(r.error.message, 'error')
@@ -245,7 +262,37 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
   const untrackedWork = tab === 'changes' ? untracked(model, changeRows(model).map((r) => ({ kind: r.entity, id: r.entityId, ...(r.nodeId !== null && r.entity === 'feature' ? { nodeId: r.nodeId } : {}) }))) : []
   const shownProblems = tab === 'problems' && table !== null ? table.getFilteredRowModel().flatRows.map((r) => (r.original as { problem?: Problem }).problem).filter((p): p is Problem => p !== undefined) : []
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {naming !== null && (
+        <form
+          className="flex items-center gap-1"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void saveView(naming)
+          }}
+        >
+          <input
+            ref={nameRef}
+            value={naming}
+            maxLength={200}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setNaming(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return
+              e.stopPropagation()
+              setNaming(null)
+            }}
+            aria-label="Name this table view"
+            className="h-7 w-44 rounded-md border bg-background px-2 text-xs outline-none focus:border-ring"
+          />
+          <Button size="sm" type="submit" disabled={naming.trim() === ''}>
+            Save view
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setNaming(null)}>
+            Cancel
+          </Button>
+        </form>
+      )}
       {tab === 'changes' && editable && untrackedWork.length > 0 && (
         <Button size="sm" variant="outline" icon={<Sparkles />} onClick={() => void trackWithAi(untrackedWork)} title={`Create issues in your tracker for planned work that has none, and link them. ${AI_NOTE_SHORT}`}>
           Create issues for untracked ({untrackedWork.length})
@@ -308,7 +355,12 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenu.Content align="end" sideOffset={4} className={menu}>
+          <DropdownMenu.Content align="end" sideOffset={4} className={menu} onCloseAutoFocus={(e) => {
+              // The menu holds the focus until it is gone: only then can the name field take it.
+              if (nameRef.current === null) return
+              e.preventDefault()
+              nameRef.current.focus()
+            }}>
             {saved.length === 0 && <div className="px-2 py-1.5 text-muted-foreground">No saved table views yet.</div>}
             {saved.map((v) => (
               <DropdownMenu.Item key={v.id} onSelect={() => applySaved(v)} className={cn(item, 'group')}>
@@ -332,7 +384,7 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
             {editable && (
               <>
                 <DropdownMenu.Separator className="my-1 h-px bg-border" />
-                <DropdownMenu.Item onSelect={() => void saveView()} className={item}>
+                <DropdownMenu.Item onSelect={() => setNaming(`${TAB_LABEL[tab]} view`)} className={item}>
                   Save this setup as a view…
                 </DropdownMenu.Item>
               </>

@@ -65,6 +65,9 @@ export class ConversationStore {
 
   /** Keep the newest `keep` conversations of a project. */
   async prune(projectId: string, keep = KEEP_PER_PROJECT): Promise<void> {
+    // Called after every save: the files are only read when there are too many of them.
+    const names = await readdir(this.#projectDir(projectId)).catch(() => [])
+    if (names.filter((n) => n.endsWith('.json')).length <= keep) return
     const all = await this.list(projectId)
     for (const c of all.slice(keep)) await this.remove(projectId, c.view.id)
   }

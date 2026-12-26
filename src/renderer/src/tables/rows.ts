@@ -360,10 +360,14 @@ export function cellText(v: unknown): string {
   return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : ''
 }
 
-/** Rows as CSV (RFC 4180 quoting), columns in the given order. */
+/**
+ * Rows as CSV (RFC 4180 quoting), columns in the given order. Text a spreadsheet would run as a formula (a node named
+ * `=HYPERLINK(…)`) gets a leading apostrophe, which it shows as plain text; numbers stay numbers.
+ */
 export function toCsv(header: readonly string[], rows: readonly (readonly string[])[]): string {
+  const plain = (v: string): string => (/^[=+\-@\t\r]/.test(v) && !/^[+-]?\d+(\.\d+)?$/.test(v) ? `'${v}` : v)
   const q = (v: string): string => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
-  return `${[header, ...rows].map((r) => r.map(q).join(',')).join('\r\n')}\r\n`
+  return `${[header, ...rows].map((r) => r.map((v) => q(plain(v))).join(',')).join('\r\n')}\r\n`
 }
 
 /** Rows as a Markdown table. */

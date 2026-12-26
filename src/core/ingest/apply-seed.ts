@@ -1,7 +1,7 @@
 // Turn a repository seed into draft ops: nodes (reusing existing ones with the same name), connectors, one boundary
 // per Kubernetes namespace, all laid out left-to-right by dependency on the hex grid, clear of existing nodes.
 import { coordKey } from '../../shared/geometry/hex.ts'
-import { slugify } from '../../shared/model/ids.ts'
+import { slugify, uniqueId } from '../../shared/model/ids.ts'
 import type { Op } from '../../shared/model/ops.ts'
 import { BoundaryZ, ChannelZ, ConnectorZ, NodeZ } from '../../shared/model/schema.ts'
 import type { HexCoord } from '../../shared/model/schema.ts'
@@ -49,11 +49,14 @@ export function applySeed(draft: Draft, seed: Seed, runId: string, repoId: strin
   const prov = { source: 'ai-import' as const, runId, at: Date.now() }
   const idOf = new Map<string, string>()
   const fresh: string[] = []
+  // Ids given out here are not in the draft yet: `order_service` and `order-service` both read `order-service`.
+  const given = new Set<string>()
   for (const n of seed.nodes) {
     const existing = Object.values(m.nodes).find((x) => x.parentId === null && (x.name.toLowerCase() === n.name.toLowerCase() || x.id === slugify(n.name)))
     if (existing !== undefined) idOf.set(n.key, existing.id)
     else {
-      const id = draft.newNodeId(n.name)
+      const id = uniqueId(n.name, (x) => given.has(x) || Object.hasOwn(m.nodes, x))
+      given.add(id)
       idOf.set(n.key, id)
       fresh.push(n.key)
     }

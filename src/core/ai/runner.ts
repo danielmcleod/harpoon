@@ -2,6 +2,7 @@
 // the project folder with Harpoon's MCP server attached (a fresh route and token per run); the agent stages changes
 // into the run's draft through the tools; when a pass ends with changes, they become a proposal for review.
 // Follow-up messages resume the same CLI session against the same draft.
+import { localDay } from '../../shared/dates.ts'
 import { withoutNotes } from '../../shared/model/governance.ts'
 import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -13,7 +14,7 @@ import { HarpoonError } from '../errors.ts'
 import type { Logger } from '../log.ts'
 import type { ProjectManager } from '../project/manager.ts'
 import type { ProjectSession } from '../project/session.ts'
-import { isEmptySummary, summaryCounts } from '../../shared/model/diff.ts'
+import { diffModels, isEmptySummary, summaryCounts } from '../../shared/model/diff.ts'
 import { newRequestId } from '../../shared/ids.ts'
 import type { AiActivity, AiRunView, AiSelection, AiStartRequest, AiVendor } from '../../shared/ipc.ts'
 import type { NormalizedEvent } from '../../shared/events.ts'
@@ -54,6 +55,12 @@ interface OptionState {
   title: string
   approach: string
   draft: Draft
+  /** The proposal it was last loaded from or saved to (another comparison's, when it was put together from proposals). */
+  proposalId?: string
+  /** The draft as it was last loaded or saved: what differs from it is what the agent changed since. */
+  saved?: Model
+  /** Accepted already: the proposal that holds what was changed after that. */
+  laterId?: string
 }
 
 interface RunState {
@@ -108,6 +115,8 @@ interface RunState {
   harpoonCalls: number
   sessionId: string | undefined
   submitted: { title: string; rationale: string; risks: string | null } | null
+  /** The draft as it was when its proposal was last saved. */
+  saved?: Model
   proposalSeq: number
   emitTimer: ReturnType<typeof setTimeout> | null
   draftTimer: ReturnType<typeof setTimeout> | null
@@ -173,6 +182,8 @@ export class AiRunner {
   /** Names each job's own MCP config folder. */
   #jobSeq = 0
   #quitting = false
+  /** Conversation saves, one after another. */
+  #saves: Promise<void> = Promise.resolve()
   readonly #o: AiRunnerDeps
 
   constructor(o: AiRunnerDeps) {
@@ -219,6 +230,14 @@ export class AiRunner {
     const pid = session.model.meta.id
     // A run with a job in flight stays (also while no CLI is running: starting, between passes); it saves its result
     // in its own project.
+    // A job may end while this waits, with a save of its own: until nothing is waiting any more.
+    for (let saved: Promise<void> | null = null; saved !== this.#saves; ) {
+      saved = this.#saves
+      await saved
+      // Another project was opened meanwhile: its own load does the rest.
+      if (this.#o.projects.session !== session) return
+      for (const r of this.#runs.values()) if (r.projectId !== pid && r.persistTimer != null) this.#saveNow(r)
+    }
     for (const [id, r] of this.#runs) {
       if (r.projectId === pid || r.busy) continue
       this.#forget(r)
@@ -278,6 +297,7 @@ export class AiRunner {
     if (s.busy) throw new HarpoonError('CONFLICT', 'Stop the conversation first.')
     this.#forget(s)
     this.#runs.delete(runId)
+    await this.#saves
     await this.#o.conversations.remove(s.projectId, runId)
   }
 
@@ -349,8 +369,14 @@ export class AiRunner {
   #persist(s: RunState): void {
     if (s.view.external || !this.#runs.has(s.view.id)) return
     if (s.persistTimer != null) clearTimeout(s.persistTimer)
-    s.persistTimer = setTimeout(() => {
-      s.persistTimer = null
+    s.persistTimer = setTimeout(() => this.#saveNow(s), 400)
+  }
+
+  /** One save at a time: a slow one never lands on top of a newer one, nor after the conversation was deleted. */
+  #saveNow(s: RunState): void {
+    if (s.persistTimer != null) clearTimeout(s.persistTimer)
+    s.persistTimer = null
+    this.#saves = this.#saves.then(async () => {
       if (!this.#runs.has(s.view.id)) return
       const c: SavedConversation = {
         version: 1,
@@ -363,11 +389,13 @@ export class AiRunner {
         planSaved: s.planSaved ?? null,
         proposalSeq: s.proposalSeq,
       }
-      void this.#o.conversations
-        .save(c)
-        .then(() => this.#o.conversations.prune(s.projectId))
-        .catch((err: unknown) => this.#o.log.warn('could not save the conversation', { runId: s.view.id, err: err instanceof Error ? err.message : String(err) }))
-    }, 400)
+      try {
+        await this.#o.conversations.save(c)
+        await this.#o.conversations.prune(s.projectId)
+      } catch (err) {
+        this.#o.log.warn('could not save the conversation', { runId: s.view.id, err: err instanceof Error ? err.message : String(err) })
+      }
+    })
   }
 
   async start(req: AiStartRequest, preset?: { plan: string }): Promise<AiRunView> {
@@ -778,8 +806,13 @@ export class AiRunner {
       const p = pid === null ? undefined : await this.#o.proposals.find(pid, s.cwd)
       if (p !== undefined && p.status !== 'pending' && s.view.mode !== 'solutions') {
         s.draft = new Draft(session.model)
+        s.base = session.model
         s.view.proposalId = null
         s.submitted = null
+      } else if (s.view.mode !== 'solutions' && s.base !== session.model && s.draft.proposalOps().length === 0) {
+        // Nothing staged: follow the diagram as the user edited it.
+        s.draft = new Draft(session.model)
+        s.base = session.model
       }
       // After a native plan: that pass kept no session, so a follow-up starts a normal pass that carries the plan.
       let carry = ''
@@ -881,6 +914,9 @@ The user adds: `
       // Its MCP config can hold the keys of the user's own servers: it never stays behind.
       if (s.route !== null && s.configFile !== null) await this.#closeRoute(s, { route: s.route, dir: dirname(s.configFile) })
     }
+    // What changed in the last moment is still waiting to be saved.
+    for (const s of this.#runs.values()) if (s.persistTimer != null) this.#saveNow(s)
+    await this.#saves
   }
 
   /** Start the claimed run's job. */
@@ -1013,7 +1049,7 @@ The user adds: `
           notes = (await Promise.all(paths.map((p) => readNote(root, p).catch(() => null)))).filter((d): d is NoteDoc => d !== null)
         }
         const model = this.#modelOf(s)
-        const sections = notionSections({ model: pub.notion.includeNotes ? model : withoutNotes(model), decisions, notes, diagram: null, bundle: null, date: new Date().toISOString().slice(0, 10) })
+        const sections = notionSections({ model: pub.notion.includeNotes ? model : withoutNotes(model), decisions, notes, diagram: null, bundle: null, date: localDay() })
         return { targetPage: pub.notion.pageUrl, sections: sections.map((x) => ({ ...x, pageId: pub.notion.pages[x.key] ?? null })), lastPublish: pub.notion.log[0] ?? null }
       },
       onRecordPublish: (pages, summary) => {
@@ -1436,7 +1472,7 @@ The user adds: `
       } catch {
         // an option that no longer applies starts empty; the agent can rebuild it
       }
-      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft })
+      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft, saved: draft.model, proposalId: pid })
     }
     s.active = s.options.length > 0 ? 0 : -1
     this.#syncOptions(s)
@@ -1451,32 +1487,64 @@ The user adds: `
     const sub = s.solutions
     const firstUser = v.turns.find((t) => t.role === 'user')?.text ?? ''
     const proposalIds: string[] = []
+    /** Options saved as another proposal now: what the comparison says about them follows. */
+    const movedTo = new Map<string, string>()
     for (const o of s.options) {
       o.draft.settlePlacement()
       const info = sub?.options.find((x) => x.key === o.key)
-      const id = `p-${setId}-${o.key.toLowerCase()}`
+      const firstId = `p-${setId}-${o.key.toLowerCase()}`
+      const from = o.proposalId ?? firstId
+      // One this comparison borrowed stays as it is; the refined option is a copy.
+      let id = from.startsWith(`p-${setId}-`) ? from : firstId
+      const before = await this.#o.proposals.find(from, root)
+      if (before?.status === 'accepted') {
+        // On record, and on the diagram: it stays in the comparison as it was.
+        proposalIds.push(from)
+        await this.#saveSinceAccepted(s, o, firstId, firstUser)
+        continue
+      }
+      // Untouched: what was saved stands (it may load as no changes at all).
+      const same = before !== undefined && o.saved !== undefined && diffModels(o.saved, o.draft.model).length === 0
+      const ops = same ? before.ops : o.draft.proposalOps()
+      let status = before?.status ?? 'pending'
+      if (status === 'discarded' && !same) {
+        // Set aside, then changed: the whole option is up for a decision again, and the old one stays on record.
+        id = await this.#freeId(firstId, root)
+        status = 'pending'
+      }
+      movedTo.set(from, id)
+      o.proposalId = id
+      o.saved = o.draft.model
       proposalIds.push(id)
-      const existing = await this.#o.proposals.find(id, root)
       await this.#o.proposals.put(
         {
         id,
         runId: v.id,
         title: o.title,
         rationale: info?.summary ?? o.approach,
-        risks: info?.risks ?? null,
+        risks: info !== undefined ? (info.risks ?? null) : (before?.risks ?? null),
         vendor: v.vendor,
         mode: v.mode,
         prompt: firstUser,
-        createdAt: existing?.createdAt ?? Date.now(),
-        status: existing?.status ?? 'pending',
-        ops: o.draft.proposalOps(),
-        option: { solutionSetId: setId, key: o.key, summary: info?.summary ?? o.approach, pros: info?.pros ?? [], cons: info?.cons ?? [], effort: info?.effort ?? null },
+        createdAt: before?.createdAt ?? Date.now(),
+        status,
+        ops,
+        // A pass that ended without submitting (stopped, failed) leaves what is known about the option as it was.
+        option: {
+          solutionSetId: setId,
+          key: o.key,
+          summary: info?.summary ?? o.approach,
+          pros: info?.pros ?? before?.option?.pros ?? [],
+          cons: info?.cons ?? before?.option?.cons ?? [],
+          effort: info !== undefined ? (info.effort ?? null) : (before?.option?.effort ?? null),
+        },
         },
         root,
       )
     }
     const prev = (await listCollection(root, 'solutions')).find((x) => x.id === setId)
     const critId = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'criterion'
+    const now = (id: string): string => movedTo.get(id) ?? id
     const keyToId = new Map(s.options.map((o, i) => [o.key, proposalIds[i] ?? '']))
     const set: SolutionSet = {
       id: setId,
@@ -1488,8 +1556,8 @@ The user adds: `
       scores:
         sub !== null
           ? sub.options.flatMap((o) => o.scores.map((sc) => ({ option: keyToId.get(o.key) ?? '', criterion: critId(sc.criterion), score: sc.score, note: sc.note })).filter((x) => x.option !== ''))
-          : (prev?.scores ?? []),
-      recommendation: sub?.recommendation != null ? { option: keyToId.get(sub.recommendation.key) ?? '', why: sub.recommendation.why } : (prev?.recommendation ?? null),
+          : (prev?.scores ?? []).map((x) => ({ ...x, option: now(x.option) })),
+      recommendation: sub?.recommendation != null ? { option: keyToId.get(sub.recommendation.key) ?? '', why: sub.recommendation.why } : prev?.recommendation != null ? { ...prev.recommendation, option: now(prev.recommendation.option) } : null,
       status: prev?.status ?? 'open',
       chosen: prev?.chosen ?? null,
       decisionId: prev?.decisionId ?? null,
@@ -1500,6 +1568,57 @@ The user adds: `
     await putCollection(root, 'solutions', set)
     v.solutionSetId = setId
     this.#o.bus.emit({ kind: 'collection', collection: 'solutions' })
+  }
+
+  /** An id for one more proposal of an option (`<first>-2`, …). */
+  async #freeId(first: string, root: string): Promise<string> {
+    let n = 2
+    while ((await this.#o.proposals.find(`${first}-${n}`, root)) !== undefined) n++
+    return `${first}-${n}`
+  }
+
+  /** What the agent changed in an option since it was accepted becomes a proposal of its own, on the diagram as it is now. */
+  async #saveSinceAccepted(s: RunState, o: OptionState, firstId: string, prompt: string): Promise<void> {
+    const since = o.saved === undefined ? [] : diffModels(o.saved, o.draft.model)
+    if (since.length === 0) return
+    const later = o.laterId === undefined ? undefined : await this.#o.proposals.find(o.laterId, s.cwd)
+    if (later?.status !== 'pending') {
+      const fresh = new Draft(this.#modelOf(s))
+      try {
+        // Later changes that were set aside are not on the diagram: they come along again.
+        fresh.apply(later?.status === 'discarded' ? o.draft.proposalOps() : since)
+      } catch (err) {
+        this.#activity(s, 'proposal', `Option ${o.key} was accepted, and the later changes do not fit the diagram as it is now: ${err instanceof Error ? err.message : String(err)}`, 'failed')
+        return
+      }
+      o.draft = fresh
+      o.laterId = await this.#freeId(firstId, s.cwd)
+      this.#activity(s, 'proposal', `Option ${o.key} was accepted: what changed since is a proposal of its own`, 'ok')
+    }
+    o.saved = o.draft.model
+    const ops = o.draft.proposalOps()
+    const id = o.laterId as string
+    // The conversation shows it to accept or discard.
+    s.view.proposalId = id
+    await this.#o.proposals.put(
+      {
+        id,
+        runId: s.view.id,
+        title: `${o.title}: later changes`,
+        rationale: `Changes to option ${o.key} asked for after it was accepted.`,
+        risks: null,
+        vendor: s.view.vendor,
+        mode: s.view.mode,
+        prompt,
+        createdAt: later?.status === 'pending' ? later.createdAt : Date.now(),
+        // Taken back again: nothing is left to decide.
+        status: ops.length === 0 ? 'discarded' : 'pending',
+        ops,
+        option: null,
+        source: s.context.source ?? null,
+      },
+      s.cwd,
+    )
   }
 
   /** decision mode: the drafted record (a new ADR, or a redraft of the given one). */
@@ -1524,7 +1643,7 @@ The user adds: `
       number,
       title: dd.title,
       status: prev?.status ?? (set?.chosen != null ? 'accepted' : 'proposed'),
-      date: prev?.date ?? new Date().toISOString().slice(0, 10),
+      date: prev?.date ?? localDay(),
       deciders: dd.deciders.length > 0 ? dd.deciders : (prev?.deciders ?? []),
       implementationPlan: prev?.implementationPlan ?? '',
       context: dd.context,
@@ -1560,7 +1679,7 @@ The user adds: `
     const root = s.cwd
     if (s.note.agenda !== undefined) {
       const seriesId = path.split('/')[0] ?? ''
-      const date = new Date().toISOString().slice(0, 10)
+      const date = localDay()
       const body = `## Agenda\n${s.note.agenda.trim()}\n\n${MEETING_TEMPLATE.replace(/## Agenda\n- \n\n/, '')}`
       v.notePath = await createEntry(root, seriesId, { date, body, title: 'Next meeting' })
       this.#o.bus.emit({ kind: 'notes', path: null })
@@ -1624,9 +1743,28 @@ The user adds: `
   async #saveProposal(s: RunState, draft: Draft, submitted: RunState['submitted']): Promise<string | null> {
     const v = s.view
     draft.settlePlacement()
+    const before = v.proposalId === null ? undefined : await this.#o.proposals.find(v.proposalId, s.cwd)
+    if (before !== undefined && before.status !== 'pending') {
+      // Accepted or discarded while this answer was being written: that decision stands. What the answer changed
+      // since becomes a proposal of its own, on the diagram as it is now.
+      const since = s.saved === undefined ? [] : diffModels(s.saved, draft.model)
+      if (since.length === 0) return null
+      const fresh = new Draft(this.#modelOf(s))
+      try {
+        fresh.apply(since)
+      } catch (err) {
+        this.#activity(s, 'proposal', `The proposal was ${before.status} meanwhile, and the later changes do not fit the diagram as it is now: ${err instanceof Error ? err.message : String(err)}`, 'failed')
+        return null
+      }
+      s.base = fresh.base
+      s.draft = fresh
+      draft = fresh
+      v.proposalId = null
+    }
     if (isEmptySummary(draft.summary())) return null
     const ops = draft.proposalOps()
     if (ops.length === 0) return null
+    s.saved = draft.model
     let id = v.proposalId
     if (id === null) {
       s.proposalSeq++

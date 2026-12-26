@@ -1,7 +1,7 @@
 // One job per conversation, and a result that lands in the conversation's own project: the runner driven with a CLI
 // adapter that only does what the test tells it to.
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -17,6 +17,7 @@ import { AppStateStore } from '../../src/core/app-state.ts'
 import { EventBus } from '../../src/core/bus.ts'
 import { nullLogger } from '../../src/core/log.ts'
 import { projectPaths } from '../../src/core/project/files.ts'
+import { listCollection } from '../../src/core/project/collections.ts'
 import { ProjectManager } from '../../src/core/project/manager.ts'
 import type { AiMode, AiRunView } from '../../src/shared/ipc.ts'
 
@@ -74,6 +75,7 @@ async function setup(): Promise<{
   projects: ProjectManager
   proposals: ProposalStore
   passes: FakePass[]
+  conversations: ConversationStore
 }> {
   const home = await tmp()
   const bus = new EventBus()
@@ -102,6 +104,7 @@ async function setup(): Promise<{
   }
   const providers = { adapter: () => adapter, probe: () => Promise.resolve({}) } as unknown as Providers
   const mcp = new McpHost(nullLogger)
+  const conversations = new ConversationStore(join(home, 'conversations'))
   const ai = new AiRunner({
     providers,
     mcp,
@@ -110,7 +113,7 @@ async function setup(): Promise<{
     projects,
     proposals,
     runsDir: join(home, 'runs'),
-    conversations: new ConversationStore(join(home, 'conversations')),
+    conversations,
     localRepoPaths: () => ({}),
     notionServer: () => null,
     implementSettings: () => state.state.implement,
@@ -121,7 +124,7 @@ async function setup(): Promise<{
     await mcp.close()
     await projects.close(false)
   })
-  return { ai, projects, proposals, passes }
+  return { ai, projects, proposals, passes, conversations }
 }
 
 const request = (mode: AiMode, prompt: string): Parameters<AiRunner['start']>[0] => ({
@@ -176,8 +179,7 @@ it('saves a proposal in the project the conversation belongs to, not the one ope
   const transport = new StreamableHTTPClientTransport(new URL(pass.o.mcp.url), {
     requestInit: { headers: { Authorization: `Bearer ${pass.o.env?.[MCP_TOKEN_ENV] ?? ''}` } },
   })
-  // The SDK's own types disagree with exactOptionalPropertyTypes (sessionId?: string).
-  await client.connect(transport as unknown as Parameters<Client['connect']>[0])
+  await client.connect(transport)
   const added = await client.callTool({
     name: 'add_node',
     arguments: { name: 'Fraud scorer', kind: 'service' },
@@ -202,4 +204,115 @@ it('saves a proposal in the project the conversation belongs to, not the one ope
   // Back in its project, the proposal is there to review.
   await projects.open(a.root)
   await expect.poll(() => proposals.list().map((p) => p.id)).toEqual([`p-${run.id}`])
+}, 30_000)
+
+/** Call Harpoon's tools as the CLI of `pass` would. */
+async function callTools(pass: FakePass | undefined, calls: { name: string; arguments: Record<string, unknown> }[]): Promise<string[]> {
+  if (pass?.o.mcp === undefined) throw new Error('no MCP route')
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const transport = new StreamableHTTPClientTransport(new URL(pass.o.mcp.url), { requestInit: { headers: { Authorization: `Bearer ${pass.o.env?.[MCP_TOKEN_ENV] ?? ''}` } } })
+  await client.connect(transport)
+  const out: string[] = []
+  for (const c of calls) out.push(JSON.stringify((await client.callTool(c)).content))
+  await client.close()
+  return out
+}
+
+it('a decision taken while a follow-up runs stands, and what the follow-up adds becomes its own proposal', async () => {
+  const { ai, projects, proposals, passes } = await setup()
+  await projects.create(await tmp(), 'Shop', 'sample')
+  const run = await ai.start(request('plan', 'Add a fraud scorer'))
+  await expect.poll(() => passes.length).toBe(1)
+  await callTools(passes[0], [{ name: 'add_node', arguments: { name: 'Fraud scorer', kind: 'service' } }])
+  passes[0]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+
+  await ai.send(run.id, 'Why this way?')
+  await expect.poll(() => passes.length).toBe(2)
+  await proposals.accept(`p-${run.id}`)
+  passes[1]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  expect(proposals.list().map((p) => p.status)).toEqual(['accepted'])
+
+  // The next answer sees the diagram as it is now, and proposes only what is new.
+  projects.apply({ ops: [{ op: 'updateNode', id: 'fraud-scorer', patch: { name: 'Risk scorer' } }] })
+  await ai.send(run.id, 'Add a model store')
+  await expect.poll(() => passes.length).toBe(3)
+  const [found] = await callTools(passes[2], [{ name: 'get_node', arguments: { id: 'fraud-scorer' } }, { name: 'add_node', arguments: { name: 'Model store', kind: 'database' } }])
+  expect(found).toContain('Risk scorer')
+  passes[2]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  const next = proposals.list().find((p) => p.status === 'pending')
+  expect(next?.ops.filter((o) => o.op === 'addNode').map((o) => o.node.id)).toEqual(['model-store'])
+}, 30_000)
+
+it('refines a comparison: an undone change is undone, and an accepted option stays on record beside what changed since', async () => {
+  const { ai, projects, proposals, passes } = await setup()
+  const { root } = await projects.create(await tmp(), 'Shop', 'sample')
+  const run = await ai.start(request('solutions', 'Score payments'))
+  const answer = async (n: number, calls: { name: string; arguments: Record<string, unknown> }[]): Promise<void> => {
+    await expect.poll(() => passes.length).toBe(n)
+    await callTools(passes[n - 1], calls)
+    passes[n - 1]?.end()
+    await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  }
+  const add = (name: string) => ({ name: 'add_node', arguments: { name, kind: 'service' } })
+  const adds = (id: string): string[] | undefined => proposals.list().find((p) => p.id === id)?.ops.flatMap((o) => (o.op === 'addNode' ? [o.node.id] : []))
+  const a = `p-s-${run.id}-a`
+  await answer(1, [{ name: 'begin_option', arguments: { title: 'Alpha', approach: 'x' } }, add('Alpha svc')])
+  await ai.send(run.id, 'Add a cache')
+  await answer(2, [add('Extra cache')])
+  expect(adds(a)).toEqual(['alpha-svc', 'extra-cache'])
+  await ai.send(run.id, 'Take it out again')
+  await answer(3, [{ name: 'remove_node', arguments: { id: 'extra-cache' } }])
+  expect(adds(a)).toEqual(['alpha-svc'])
+
+  await proposals.accept(a)
+  await ai.send(run.id, 'Add a queue')
+  await answer(4, [add('Jobs')])
+  expect([adds(a), adds(`${a}-2`)]).toEqual([['alpha-svc'], ['jobs']])
+  expect(proposals.list().map((p) => [p.id, p.status]).sort()).toEqual([[a, 'accepted'], [`${a}-2`, 'pending']])
+  await ai.send(run.id, 'And a mailer')
+  await answer(5, [add('Mailer')])
+  expect(adds(`${a}-2`)).toEqual(['jobs', 'mailer'])
+  expect(ai.list().find((r) => r.id === run.id)?.proposalId).toBe(`${a}-2`)
+
+  // An option that was set aside comes back whole.
+  const b = `p-s-${run.id}-b`
+  await ai.send(run.id, 'Another option')
+  await answer(6, [{ name: 'begin_option', arguments: { title: 'Beta', approach: 'y' } }, add('Beta svc')])
+  await proposals.discard(b)
+  await ai.send(run.id, 'Add a cache to B')
+  await answer(7, [add('Beta cache')])
+  expect([adds(b), adds(`${b}-2`)]).toEqual([['beta-svc'], ['beta-cache', 'beta-svc']])
+  const sets = await listCollection(root, 'solutions')
+  expect(sets[0]?.options).toEqual([a, `${b}-2`])
+}, 60_000)
+
+it('keeps the end of an answer when the app quits right after it', async () => {
+  const { ai, projects, passes, conversations } = await setup()
+  const p = await projects.create(await tmp(), 'Shop', 'sample')
+  const run = await ai.start(request('explain', 'What calls the ledger?'))
+  await expect.poll(() => passes.length).toBe(1)
+  passes[0]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  // Also when another project opens right after it.
+  await projects.create(await tmp(), 'Other', 'blank')
+  await ai.loadHistory()
+  expect((await conversations.list(p.model.meta.id)).map((c) => c.view.status)).toEqual(['done'])
+  await ai.shutdown()
+  const saved = await conversations.list(p.model.meta.id)
+  expect(saved.map((c) => [c.view.id, c.view.status])).toEqual([[run.id, 'done']])
+}, 30_000)
+
+it('never loads a proposal whose id would write outside its folder', async () => {
+  const { projects, proposals } = await setup()
+  const p = await projects.create(await tmp(), 'Shop', 'blank')
+  const dir = projectPaths(p.root).proposalsDir
+  const item = { runId: 'r', title: 'T', rationale: '', risks: null, vendor: 'claude', mode: 'plan', prompt: '', createdAt: 1, status: 'pending', ops: [] }
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'x.json'), JSON.stringify({ ...item, id: '../../../victim' }))
+  await writeFile(join(dir, 'ok.json'), JSON.stringify({ ...item, id: 'ok' }))
+  await projects.open(p.root)
+  expect((await proposals.loaded()).map((x) => x.id)).toEqual(['ok'])
 }, 30_000)

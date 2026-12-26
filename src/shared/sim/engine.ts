@@ -17,7 +17,7 @@
 //  5. Async links into a slower consumer pile up as backlog on the broker, one backlog per consumer.
 import { ancestorsOf, descendantIds } from '../model/queries.ts'
 import { resilienceOf } from '../model/resilience.ts'
-import type { HxNode, Model, NodeKind } from '../model/schema.ts'
+import type { HxConnector, HxNode, Model, NodeKind } from '../model/schema.ts'
 import { entryNodes, routes } from './paths.ts'
 import type { Route } from './paths.ts'
 
@@ -213,28 +213,48 @@ function paramsOf(n: HxNode): UnitParams {
   }
 }
 
-/** Routes in dependency order (Kahn's algorithm over nodes; cycles keep their remaining order). */
+/** A consumer taking messages from a queue or stream at its own pace. */
+function isPull(m: Model, c: HxConnector): boolean {
+  const kind = m.nodes[c.source]?.kind
+  return c.sync === 'async' && (kind === 'queue' || kind === 'stream')
+}
+
+/**
+ * Routes in the order requests travel: callers before what they call, followed from the entry points. In a loop of calls
+ * the link that closes it comes last, wherever its nodes stand in the file.
+ */
 function orderRoutes(m: Model): Route[] {
   const rs = routes(m)
-  const indeg = new Map<string, number>()
-  for (const n of Object.keys(m.nodes)) indeg.set(n, 0)
-  for (const r of rs) indeg.set(r.to, (indeg.get(r.to) ?? 0) + 1)
-  const queue = [...indeg.entries()].filter(([, d]) => d === 0).map(([n]) => n)
-  const rank = new Map<string, number>()
-  let i = 0
-  while (queue.length > 0) {
-    const n = queue.shift()
-    if (n === undefined) break
-    rank.set(n, i++)
-    for (const r of rs) {
-      if (r.from !== n) continue
-      const d = (indeg.get(r.to) ?? 1) - 1
-      indeg.set(r.to, d)
-      if (d === 0) queue.push(r.to)
+  const byId = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+  const out = new Map<string, string[]>()
+  const called = new Set<string>()
+  for (const r of rs) {
+    out.set(r.from, [...(out.get(r.from) ?? []), r.to])
+    called.add(r.to)
+  }
+  for (const list of out.values()) list.sort(byId)
+  // Depth first, each node listed once everything it leads to is: reversed, callers come first.
+  const ids = Object.keys(m.nodes).sort(byId)
+  const done: string[] = []
+  const seen = new Set<string>()
+  for (const root of [...entryNodes(m).sort(byId), ...ids.filter((id) => !called.has(id)), ...ids]) {
+    if (seen.has(root)) continue
+    seen.add(root)
+    const path: { id: string; next: number }[] = [{ id: root, next: 0 }]
+    for (let top = path[0]; top !== undefined; top = path[path.length - 1]) {
+      const to = out.get(top.id)?.[top.next++]
+      if (to === undefined) {
+        done.push(top.id)
+        path.pop()
+      } else if (!seen.has(to)) {
+        seen.add(to)
+        path.push({ id: to, next: 0 })
+      }
     }
   }
-  for (const n of Object.keys(m.nodes)) if (!rank.has(n)) rank.set(n, i++)
-  return rs.sort((a, b) => (rank.get(a.from) ?? 0) - (rank.get(b.from) ?? 0))
+  const rank = new Map(done.reverse().map((id, i) => [id, i]))
+  const of = (id: string): number => rank.get(id) ?? 0
+  return rs.sort((a, b) => of(a.from) - of(b.from) || of(a.to) - of(b.to) || byId(a.connector?.id ?? '', b.connector?.id ?? ''))
 }
 
 export class Simulator {
@@ -244,6 +264,9 @@ export class Simulator {
   readonly #params = new Map<string, UnitParams>()
   /** Messages waiting on a broker for each consumer link (by connector id). */
   readonly #backlog = new Map<string, number>()
+  /** The queue and stream links each unit pulls from, and what each had waiting last tick (they share its capacity). */
+  readonly #pulls = new Map<string, string[]>()
+  readonly #demand = new Map<string, number>()
   /** `probing`: half-open, letting calls through to see whether the callee is back. */
   readonly #breaker = new Map<string, { bad: number; openUntil: number; probing: boolean }>()
   /** Node ids whose faults hit a unit: the nodes it serves and the containers it sits in. */
@@ -274,6 +297,10 @@ export class Simulator {
       }
     }
     for (const r of this.#order) {
+      if (r.connector !== undefined && isPull(m, r.connector)) {
+        const u = this.#unit.get(r.to) ?? r.to
+        this.#pulls.set(u, [...(this.#pulls.get(u) ?? []), r.connector.id])
+      }
       if (r.connector !== undefined && r.connector.sync !== 'sync') continue
       const list = this.#syncOut.get(r.from)
       if (list === undefined) this.#syncOut.set(r.from, [r.to])
@@ -374,6 +401,16 @@ export class Simulator {
     // Links that fail on their own this tick (cut, breaker open, timed out): they fail every call whatever the callee.
     const linkDown = new Set<string>()
     const waiting = new Map<string, number>()
+    // What a consumer can pull over one of its queue links: its capacity less what its other links took this tick, and
+    // less the fair part of those still to come (going by what they had waiting last tick).
+    const pulled = new Map<string, number>()
+    const pullLimit = (u: string, link: string, capacity: number): number => {
+      const links = this.#pulls.get(u) ?? []
+      const total = links.reduce((sum, id) => sum + (this.#demand.get(id) ?? 0), 0)
+      const fair = total > capacity ? capacity / total : 1
+      const later = links.slice(links.indexOf(link) + 1).reduce((sum, id) => sum + (this.#demand.get(id) ?? 0) * fair, 0)
+      return Math.max(0, capacity - (pulled.get(u) ?? 0) - later)
+    }
     for (const r of this.#order) {
       const c = r.connector
       if (c === undefined) {
@@ -404,12 +441,16 @@ export class Simulator {
       if (err === 1) linkDown.add(c.id)
       // A consumer behind a queue or stream pulls at most what it can take now (nothing while it is down or cut
       // off, or the broker is down); the rest waits on the broker, each consumer link with its own backlog.
-      const src = m.nodes[c.source]
-      if (c.sync === 'async' && src !== undefined && (src.kind === 'queue' || src.kind === 'stream')) {
-        const consumer = stateOf(unit(c.target))
-        const cap = cut || open || consumer.down || stateOf(unit(c.source)).down ? 0 : consumer.capacity
+      if (isPull(m, c)) {
+        const to = unit(c.target)
+        const consumer = stateOf(to)
+        const blocked = cut || open || consumer.down || stateOf(unit(c.source)).down
+        const cap = blocked ? 0 : pullLimit(to, c.id, consumer.capacity)
         const demand = rps + (this.#backlog.get(c.id) ?? 0) / TICK_SEC
         const consumed = Math.min(cap, demand)
+        pulled.set(to, (pulled.get(to) ?? 0) + consumed)
+        // A link that cannot deliver holds nothing back from the others.
+        this.#demand.set(c.id, blocked ? 0 : demand)
         const left = Math.max(0, (demand - consumed) * TICK_SEC)
         this.#backlog.set(c.id, left)
         waiting.set(c.source, (waiting.get(c.source) ?? 0) + left)

@@ -130,7 +130,10 @@ export class ProjectManager {
   /** Make `loaded` the open project (closing the one before it); `seed` fills a new project before it is returned. */
   #adopt(root: string, loaded: Awaited<ReturnType<typeof readProject>>, seed?: (s: ProjectSession) => void): Promise<ProjectView> {
     return this.#inTurn(async () => {
+      const switching = this.#session !== null
       await this.#closeNow(false)
+      // Closing saves: when it was this same project, `loaded` was read before its last changes were written.
+      if (switching && seed === undefined) loaded = await readProject(root).catch(() => loaded)
       // What a Harpoon that was killed mid-save left behind (the folder is usually committed).
       await removeStaleTemps(projectPaths(root).dir, { depth: 2, minAgeMs: STALE_TEMP_MS })
       const session = new ProjectSession({ root, model: loaded.model, texts: loaded.texts, bus: this.#bus, log: this.#log })

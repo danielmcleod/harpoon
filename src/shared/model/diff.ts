@@ -2,7 +2,7 @@
 // ops that turn one into the other.
 import { deepEqual } from './equal.ts'
 import type { Op } from './ops.ts'
-import type { HxNode, Model } from './schema.ts'
+import type { HexCoord, HxNode, Model } from './schema.ts'
 
 export type ChangeKind = 'added' | 'modified' | 'removed'
 
@@ -33,22 +33,23 @@ function changedKeys(a: object, b: object): string[] {
 function compareRecords<T extends object>(a: Record<string, T>, b: Record<string, T>): EntityChange[] {
   const out: EntityChange[] = []
   for (const [id, av] of Object.entries(a)) {
-    const bv = b[id]
+    const bv = Object.hasOwn(b, id) ? b[id] : undefined
     if (bv === undefined) out.push({ id, kind: 'removed', fields: [] })
     else {
       const fields = changedKeys(av, bv)
       if (fields.length > 0) out.push({ id, kind: 'modified', fields })
     }
   }
-  for (const id of Object.keys(b)) if (a[id] === undefined) out.push({ id, kind: 'added', fields: [] })
+  for (const id of Object.keys(b)) if (!Object.hasOwn(a, id)) out.push({ id, kind: 'added', fields: [] })
   return out.sort((x, y) => (x.id < y.id ? -1 : 1))
 }
 
 export function compareModels(a: Model, b: Model): ChangeSummary {
   const moved: string[] = []
   for (const id of Object.keys(b.nodes)) {
-    if (a.nodes[id] === undefined) continue
-    if (!deepEqual(a.layout[id] ?? null, b.layout[id] ?? null)) moved.push(id)
+    if (!Object.hasOwn(a.nodes, id)) continue
+    const at = (m: Model): HexCoord | null => (Object.hasOwn(m.layout, id) ? (m.layout[id] ?? null) : null)
+    if (!deepEqual(at(a), at(b))) moved.push(id)
   }
   return {
     nodes: compareRecords(a.nodes, b.nodes),

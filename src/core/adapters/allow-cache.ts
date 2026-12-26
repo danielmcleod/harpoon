@@ -8,8 +8,10 @@ export interface AllowQuery {
   vendor: string
   kind: AskKind
   tool: string
-  /** Shell command as argv. */
+  /** Shell command as argv: what a vendor's own suggestion is matched against. */
   argv?: readonly string[]
+  /** The shell command as written: an exact rule covers this text only (splitting it would drop line breaks). */
+  command?: string
   /** Edit target(s); every path must match. */
   path?: string
   paths?: readonly string[]
@@ -216,7 +218,8 @@ function queryPaths(q: AllowQuery): string[] {
 }
 
 /** A network ask without argv is identified by its URL (that is what an exact network rule stores). */
-function queryArgv(q: AllowQuery): readonly string[] | undefined {
+function queryArgv(q: AllowQuery, suggested: boolean): readonly string[] | undefined {
+  if (!suggested && q.command !== undefined) return [q.command]
   return q.argv ?? (q.url !== undefined ? [q.url] : undefined)
 }
 
@@ -234,7 +237,7 @@ export function ruleMatches(rule: AllowRule, q: AllowQuery, opts: AllowMatchOpti
   if (!hasAny(m)) return suggested
   if (!suggested && m.argv === undefined && m.pathGlob === undefined && m.host === undefined) return false
 
-  const argv = queryArgv(q)
+  const argv = queryArgv(q, suggested)
   if (m.argv !== undefined && !(argv !== undefined && argvEquals(argv, m.argv))) return false
   if (m.argvPrefix !== undefined) {
     if (!suggested) return false
@@ -262,7 +265,8 @@ export function ruleMatches(rule: AllowRule, q: AllowQuery, opts: AllowMatchOpti
 export function exactRuleFor(q: AllowQuery): AllowRule | undefined {
   const match: AllowRuleMatch = {}
   const paths = queryPaths(q)
-  if (q.argv !== undefined && q.argv.length > 0) match.argv = [...q.argv]
+  if (q.command !== undefined) match.argv = [q.command]
+  else if (q.argv !== undefined && q.argv.length > 0) match.argv = [...q.argv]
   else if (paths.length === 1) match.pathGlob = normalizePath(paths[0]!)
   else if (q.url !== undefined) match.argv = [q.url]
   else if (q.host !== undefined) match.host = q.host.toLowerCase()

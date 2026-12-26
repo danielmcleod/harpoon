@@ -42,6 +42,8 @@ describe('table rows', () => {
 
   it('quotes CSV and escapes Markdown', () => {
     expect(toCsv(['a', 'b'], [['x, y', 'say "hi"']])).toBe('a,b\r\n"x, y","say ""hi"""\r\n')
+    // A spreadsheet must not run a name as a formula; numbers stay numbers.
+    expect(toCsv(['a', 'b', 'c'], [['=1+1', '@SUM(1)', '-5']])).toBe("a,b,c\r\n'=1+1,'@SUM(1),-5\r\n")
     expect(toMarkdown(['a'], [['p|q']])).toContain('p\\|q')
   })
 })

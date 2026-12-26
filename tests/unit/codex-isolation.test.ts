@@ -19,3 +19,8 @@ it('finds servers in the other TOML shapes too (comments, quotes, tables, dotted
   ].join('\n')
   expect(codexMcpServerNames(toml).sort()).toEqual(['dotted', 'inline', 'single', 'top'])
 })
+
+it('finds servers in one inline table', () => {
+  const toml = 'model = "m"\nmcp_servers = { linear = { url = "u", env = { A = "x, y = 1" } }, "my server" = { args = ["a", "b"] }, x.command = "c" }\nother = { z = 1 }\n'
+  expect(codexMcpServerNames(toml)).toEqual(['linear', 'my server', 'x'])
+})

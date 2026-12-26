@@ -37,13 +37,6 @@ export const REFUSED_MESSAGE = 'Not supported by Harpoon; continue without it.'
 
 export const DETAIL_MAX = 2000
 
-/** Shell text → argv tokens for the allow cache (exact match only; Harpoon never generalizes). */
-const tokens = (command: string): string[] =>
-  command
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t !== '')
-
 function detailClip(s: string): string {
   return s.length > DETAIL_MAX ? `${s.slice(0, DETAIL_MAX - 1)}…` : s
 }
@@ -236,7 +229,7 @@ export function askFor(method: AskMethod, params: Rec, c: AskContext): AskSpec {
         tool = 'shell'
         detail = `${command}${where}${extraText}`
         if (command.trim() !== '' && cacheable)
-          query = { vendor: CODEX_VENDOR, kind, tool, argv: tokens(command) }
+          query = { vendor: CODEX_VENDOR, kind, tool, command: command.trim() }
       }
       const available = params['availableDecisions']
       if (Array.isArray(available)) allowSession = available.includes('acceptForSession')

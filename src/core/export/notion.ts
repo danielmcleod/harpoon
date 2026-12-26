@@ -69,11 +69,17 @@ export function notionZip(sections: readonly NotionSection[], extras: readonly Z
   if (overview === undefined) return []
   const top = safe(overview.title)
   const entries: ZipEntry[] = []
-  const child = (s: NotionSection): string => {
-    if (s.key.startsWith('adr:')) return `${top}/Decision log/${safe(s.title)}.md`
-    if (s.key.startsWith('note:')) return `${top}/Meeting notes/${safe(s.title)}.md`
-    return `${top}/${safe(s.title)}.md`
+  // One path per page: a second "Retro" becomes "Retro (2)" (also when they differ only in case, as disks may not).
+  const paths = new Map<string, string>()
+  const used = new Set<string>()
+  for (const s of rest) {
+    const folder = s.key.startsWith('adr:') ? 'Decision log/' : s.key.startsWith('note:') ? 'Meeting notes/' : ''
+    let path = `${folder}${safe(s.title)}`
+    for (let n = 2; used.has(path.toLowerCase()); n++) path = `${folder}${safe(s.title)} (${n})`
+    used.add(path.toLowerCase())
+    paths.set(s.key, `${path}.md`)
   }
+  const child = (s: NotionSection): string => `${top}/${paths.get(s.key) ?? `${safe(s.title)}.md`}`
   // Links are relative to the linking page: the overview sits beside its folder, the rest inside it.
   const links = rest.filter((s) => !s.key.startsWith('adr:') && !s.key.startsWith('note:')).map((s) => `- [${s.title}](${encodeURI(child(s))})`)
   const notes = rest.filter((s) => s.key.startsWith('note:'))
@@ -82,7 +88,7 @@ export function notionZip(sections: readonly NotionSection[], extras: readonly Z
   for (const s of rest) {
     let md = s.markdown
     // The decision log links to its records.
-    if (s.key === 'decisions') md = `${md}\n${rest.filter((x) => x.key.startsWith('adr:')).map((x) => `- [${x.title}](${encodeURI(`Decision log/${safe(x.title)}.md`)})`).join('\n')}\n`
+    if (s.key === 'decisions') md = `${md}\n${rest.filter((x) => x.key.startsWith('adr:')).map((x) => `- [${x.title}](${encodeURI(paths.get(x.key) ?? '')})`).join('\n')}\n`
     entries.push({ name: child(s), data: `# ${s.title}\n\n${md}` })
   }
   for (const e of extras) entries.push({ name: `${top}/${e.name}`, data: e.data })

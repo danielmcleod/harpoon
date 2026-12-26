@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -42,5 +42,35 @@ describe('notes', () => {
     await toggleTask(root, first, open?.line ?? -1, true)
     const idx = await notesIndex(root)
     expect(idx.series[0]?.entries.map((e) => e.date)).toEqual(['2026-10-15', '2026-10-01'])
+  })
+
+  it('keeps "$" in carried tasks, orders same-day meetings, and reads a note that starts with a rule', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hp-notes-'))
+    const id = await createSeries(root, { title: 'Costs', cadence: null, attendees: ['A$1'], description: '' })
+    await createEntry(root, id, { date: '2026-10-01' })
+    const second = await createEntry(root, id, { date: '2026-10-01' })
+    const doc = await readNote(root, second)
+    await writeNote(root, second, doc.meta, `${doc.body}\n- [ ] Save $100 on [@C](harpoon:node/constructor)\n`)
+    const next = await readNote(root, await createEntry(root, id, { date: '2026-10-15' }))
+    expect(next.body).toContain('- [ ] Save $100 on')
+    expect(next.body).toContain('## Attendees\nA$1\n')
+    expect((await notesIndex(root)).series[0]?.entries.map((e) => e.path.split('/')[1])).toEqual(['2026-10-15.md', '2026-10-01-2.md', '2026-10-01.md'])
+    expect(Object.keys((await notesTasksAndMentions(root)).mentions)).toEqual(['constructor'])
+    expect(parseNote('---\njust text\n---\nmore').body).toContain('just text')
+  })
+})
+
+describe('hand-written front matter', () => {
+  it('keeps broken front matter in the note, and what Harpoon does not read when it saves', async () => {
+    const broken = '---\ntitle: Kickoff: phase 2\n---\nBody'
+    expect(parseNote(broken).body).toBe(broken)
+
+    const root = await mkdtemp(join(tmpdir(), 'hp-notes-'))
+    await writeNote(root, 'project.md', parseNote('').meta, '')
+    const file = join(root, '.harpoon', 'notes', 'project.md')
+    await writeFile(file, '---\ntitle: Plan\ntags: [a, b]\nattendees: Ana and Bo\n---\n\n- [ ] Call Bob\n')
+    await toggleTask(root, 'project.md', 0, true)
+    const text = await readFile(file, 'utf8')
+    for (const part of ['title: Plan', 'tags:', 'attendees: Ana and Bo', '- [x] Call Bob']) expect(text).toContain(part)
   })
 })

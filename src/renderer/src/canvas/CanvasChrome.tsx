@@ -1,5 +1,6 @@
 // Floating canvas controls: breadcrumbs when a subgraph is focused, zoom controls, the detail level (Overview folds
 // small parts into the service that uses them), Tidy, the blast-radius banner, and a legend of line styles.
+import { useCanEditDiagram } from '../state/editable.ts'
 import { TimeBar } from '../time/TimeBar.tsx'
 import { Panel, useReactFlow } from '@xyflow/react'
 import { Box, Cable, ChevronRight, Expand, Hexagon, Home, LayoutGrid, Minus, Network, Plus, Shrink, Sparkles, Wand2, X } from 'lucide-react'
@@ -20,7 +21,7 @@ export function CanvasChrome(): React.JSX.Element {
   const model = useModel()
   const focusId = useStore((s) => s.ui.focusId)
   const connectFrom = useStore((s) => s.ui.connectFrom)
-  const editable = useStore((s) => s.ui.mode === 'edit')
+  const editable = useCanEditDiagram()
   const expandedCount = useStore((s) => Object.keys(s.ui.expanded).length)
   // The simulator's transport bar takes the bottom centre: keep the corners compact.
   const sim = useStore((s) => s.ui.mode === 'sim')
@@ -41,7 +42,7 @@ export function CanvasChrome(): React.JSX.Element {
         <nav aria-label="Breadcrumb" className="flex items-center gap-0.5 rounded-lg border bg-popover/90 px-1 py-1 text-xs shadow-sm backdrop-blur">
           <button type="button" onClick={() => focus(null)} className="flex items-center gap-1 rounded px-1.5 py-0.5 font-medium hover:bg-accent">
             <Home className="size-3.5" />
-            {model.meta.name}
+            <span className="max-w-64 truncate">{model.meta.name}</span>
           </button>
           {crumbs.map((n) => (
             <span key={n.id} className="flex items-center gap-0.5">
@@ -108,11 +109,11 @@ export function CanvasChrome(): React.JSX.Element {
           <div role="radiogroup" aria-label="Detail" className="flex items-center">
             <button type="button" role="radio" aria-checked={overview} title="Overview: small parts only one service uses are folded into it, and every node is drawn collapsed" onClick={() => setUi({ detail: 'overview' })} className={cn('flex items-center gap-1 rounded px-1.5 py-1 text-xs', overview ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}>
               <Network className="size-3.5" />
-              Overview
+              <span className="@max-[640px]:sr-only">Overview</span>
             </button>
             <button type="button" role="radio" aria-checked={!overview} title="Full detail: every node, expanded where you opened it" onClick={() => setUi({ detail: 'full' })} className={cn('flex items-center gap-1 rounded px-1.5 py-1 text-xs', !overview ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground')}>
               <LayoutGrid className="size-3.5" />
-              Full
+              <span className="@max-[640px]:sr-only">Full</span>
             </button>
           </div>
           {!sim && editable && (
@@ -128,14 +129,14 @@ export function CanvasChrome(): React.JSX.Element {
                 else if (edit(ops, { label: 'tidy layout' })) toast(`Tidied ${ops.length} node${ops.length === 1 ? '' : 's'}. Undo to put them back.`)
               }}
             >
-              Tidy
+              <span className="@max-[640px]:sr-only">Tidy</span>
             </Button>
           )}
           {!sim && !overview && (
             <>
               <span className="mx-0.5 h-4 w-px bg-border" />
-              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={expandedCount > 0 ? () => setUi({ expanded: {} }) : expandAll} icon={expandedCount > 0 ? <Shrink /> : <Expand />}>
-                {expandedCount > 0 ? 'Collapse all' : 'Expand all'}
+              <Button variant="ghost" size="sm" className="h-7 text-xs" title={expandedCount > 0 ? 'Collapse all' : 'Expand all'} onClick={expandedCount > 0 ? () => setUi({ expanded: {} }) : expandAll} icon={expandedCount > 0 ? <Shrink /> : <Expand />}>
+                <span className="@max-[640px]:sr-only">{expandedCount > 0 ? 'Collapse all' : 'Expand all'}</span>
               </Button>
             </>
           )}

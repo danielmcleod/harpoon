@@ -163,7 +163,9 @@ export function lintModel(m: Model): Problem[] {
 
   out.push(...governanceProblems(m))
   // The project's own rules.
-  for (const h of evaluateRules(m, m.meta.rules).hits) {
+  const rules = evaluateRules(m, m.meta.rules)
+  for (const u of rules.unchecked) out.push({ severity: 'warn', code: 'rule-unchecked', message: `The rule “${u.rule.name}” is not checked. ${u.why}` })
+  for (const h of rules.hits) {
     out.push({ severity: h.rule.severity, code: `rule:${h.rule.id}`, message: h.message, ...(h.entity === 'node' ? { nodeId: h.id } : h.entity === 'connector' ? { connectorId: h.id } : { boundaryId: h.id }) })
   }
 

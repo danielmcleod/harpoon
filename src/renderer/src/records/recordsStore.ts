@@ -1,5 +1,6 @@
 // Solution sets and decision records of the open project (`.harpoon/solutions/`, `.harpoon/decisions/`), kept in
 // memory for the Decisions view, the inspector and the roadmap board; reloaded when they change on disk.
+import { localDay } from '@shared/dates.ts'
 import { create } from 'zustand'
 import type { DecisionRecord, SolutionSet } from '@shared/ipc.ts'
 import { invoke } from '../ipc/client.ts'
@@ -48,4 +49,4 @@ export function nextAdrNumber(): number {
   return useRecords.getState().decisions.reduce((n, d) => Math.max(n, d.number), 0) + 1
 }
 
-export const today = (): string => new Date().toISOString().slice(0, 10)
+export const today = (): string => localDay()

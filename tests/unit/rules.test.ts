@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { lintModel } from '../../src/shared/model/lint.ts'
 import { applyOps } from '../../src/shared/model/ops.ts'
-import { RULE_TEMPLATES, RuleZ, testRule } from '../../src/shared/model/rules.ts'
+import { RULE_TEMPLATES, RuleZ, evaluateRules, ruleProblem, testRule } from '../../src/shared/model/rules.ts'
 import type { Rule } from '../../src/shared/model/rules.ts'
+import { patternMatches, patternProblem } from '../../src/shared/model/safe-regex.ts'
 import { sampleOps } from '../../src/shared/model/sample.ts'
 import { ConnectorZ, NodeZ, emptyModel } from '../../src/shared/model/schema.ts'
 
@@ -59,16 +60,32 @@ describe('custom rules', () => {
 })
 
 describe('rule regexes', () => {
-  it('refuses patterns that can backtrack forever, and long ones', async () => {
-    const { unsafePattern } = await import('../../src/shared/model/rules.ts')
-    expect(unsafePattern('^(a+)+$')).not.toBeNull()
-    expect(unsafePattern('(a|aa)*')).not.toBeNull()
-    expect(unsafePattern('x'.repeat(201))).not.toBeNull()
-    expect(unsafePattern('dlq|dead')).toBeNull()
-    const { ruleProblem, testRule } = await import('../../src/shared/model/rules.ts')
-    const evil = RuleZ.parse({ id: 'r', name: 'r', target: 'node', require: { field: 'name', op: 'matches', value: '^(a+)+$' } })
-    expect(ruleProblem(evil)).toContain('repeats')
-    // Still opens and evaluates (as "no match") without hanging.
-    expect(testRule(sample(), evil).violations.length).toBeGreaterThan(0)
+  it('answers patterns that would backtrack forever, and refuses what it cannot match in bounded time', () => {
+    for (const p of ['^(a+)+$', '(a|aa)*$', '.*.*.*.*x', '(a?a?)*b']) {
+      expect(patternProblem(p)).toBeNull()
+      expect(patternMatches(p, `${'a'.repeat(999)}!`)).toBe(p === '(a|aa)*$')
+    }
+    expect(patternMatches('^[a-z]+(-[a-z0-9]+)*$', 'Billing-API-2')).toBe(true)
+    expect(patternMatches('\\bdlq\\b|dead', 'orders dlq')).toBe(true)
+    expect(patternProblem('x'.repeat(201))).not.toBeNull()
+    expect(patternProblem('(')).not.toBeNull()
+    expect(patternProblem('((a{50}){50}){50}')).toContain('repeats')
+
+    const bad = RuleZ.parse({ id: 'r', name: 'r', target: 'node', require: { field: 'name', op: 'matches', value: '^(?!a)' } })
+    expect(ruleProblem(bad)).toContain('look-around')
+    // Still opens; the rule is reported as not checked rather than failing (or passing) everything.
+    const m = applyOps(sample(), [{ op: 'updateMeta', patch: { rules: [bad] } }]).model
+    expect(testRule(m, bad).violations).toEqual([])
+    expect(lintModel(m).some((p) => p.code === 'rule-unchecked' && p.message.includes('look-around'))).toBe(true)
   })
+})
+
+it('neither hangs on nor silently passes a rule it cannot check', () => {
+  expect(patternProblem('((((){600}){600}){600}){600}')).toContain('repeats too much')
+  const nodes = Array.from({ length: 40 }, (_, i) => NodeZ.parse({ id: `n${i}`, name: `N${i}`, kind: 'service', description: 'a'.repeat(990) + String(i) }))
+  const { model } = applyOps(emptyModel({ id: 'p', name: 'P' }), nodes.map((node) => ({ op: 'addNode' as const, node, at: null })))
+  const rule = (id: string, value: string) => ({ id, name: id, description: '', severity: 'warn' as const, enabled: true, target: 'node' as const, where: null, require: { field: 'description', op: 'matches' as const, value }, message: '' })
+  const r = evaluateRules(model, [rule('ahead', '^(?!legacy)'), rule('fine', '^a'), rule('slow', '(\\w?){299}x')])
+  expect(r.unchecked.map((u) => u.rule.id)).toEqual(['ahead', 'slow'])
+  expect(r.hits).toEqual([])
 })

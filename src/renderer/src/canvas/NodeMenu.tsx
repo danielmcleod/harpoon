@@ -1,4 +1,5 @@
 // Right-click menu for a node: expand/collapse, open inside, blast radius, status, duplicate, delete.
+import { canEditDiagram } from '../state/editable.ts'
 import { Cable, Copy, Crosshair, Maximize2, Minimize2, PanelTopOpen, Route, Sparkles, Trash2, Wrench } from 'lucide-react'
 import { useEffect } from 'react'
 import { uniqueId } from '@shared/model/ids.ts'
@@ -44,7 +45,7 @@ export function NodeMenu({ menu, onClose }: { menu: MenuState; onClose: () => vo
   if (menu.boundaryId !== undefined) return <ZoneMenu menu={menu} boundaryId={menu.boundaryId} onClose={onClose} />
   const n = m?.nodes[menu.nodeId]
   if (m === undefined || n === undefined) return null
-  const editable = s.ui.mode === 'edit'
+  const editable = canEditDiagram()
   const expanded = s.ui.expanded[n.id] === true
   const hasKids = Object.values(m.nodes).some((x) => x.parentId === n.id)
   // Right-clicking one of several selected nodes resolves for the whole selection.
@@ -154,7 +155,7 @@ function ZoneMenu({ menu, boundaryId, onClose }: { menu: MenuState; boundaryId: 
         <PanelTopOpen />
         Show details
       </button>
-      {!isViewer() && s.ui.mode === 'edit' && (
+      {!isViewer() && canEditDiagram() && (
         <button type="button" role="menuitem" className={item} onPointerDown={(e) => e.stopPropagation()} onClick={run(() => checkBoundaryWithAi(b.id))}>
           <Sparkles />
           Check with AI{problems.length > 0 ? ` (${problems.length} found)` : ''}
