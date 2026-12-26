@@ -60,3 +60,31 @@ it('ends with the answer it has when no follow-up turn comes', () => {
   n.line(JSON.stringify(frames.answer))
   expect(n.finishHeld().events.find((e) => e.type === 'done')).toMatchObject({ result: 'Started the tests.' })
 })
+
+it('counts the usage of a held turn once, and sees the follow-up turn start before it says anything', () => {
+  const n = new ClaudeNormalizer({ route: 'edit', askTimeoutMs: 1000 })
+  const total = (tokens: number) => ({ modelUsage: { m: { inputTokens: tokens, outputTokens: 1, costUSD: 0.1 } }, total_cost_usd: 0.1 })
+  n.line(JSON.stringify(frames.started))
+  n.line(JSON.stringify({ ...frames.answer, ...total(100) }))
+  n.line(JSON.stringify(frames.finished))
+  expect(n.line(JSON.stringify({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start' } })).active).toBe(true)
+  const done = n.line(JSON.stringify({ ...frames.followUp, ...total(150) })).events.find((e) => e.type === 'done')
+  expect(done).toMatchObject({ usage: { input: 150, output: 1 } })
+})
+
+it('Codex: a follow-up turn that dies does not end as the earlier answer', () => {
+  const n = new CodexNormalizer({ step: 'implement', mode: 'autoedit', cwd: '/repo', planNative: false, resumed: false, askTimeoutMs: 1000, allowRules: [], structured: false, loopback: false, now: Date.now })
+  n.session('main')
+  n.turnStarted('t1')
+  const activity = (kind: string) => ({ threadId: 'main', turnId: 't1', item: { type: 'subAgentActivity', id: `a-${kind}`, kind, agentThreadId: 'sub', agentPath: '/root/run_tests' } })
+  n.notification('item/started', activity('started'))
+  n.notification('turn/completed', { threadId: 'main', turn: { id: 't1', status: 'completed' } })
+  n.notification('item/completed', activity('completed'))
+  n.newTurn()
+  expect(n.waiting).toBe(true)
+  n.turnStarted('t2')
+  expect(n.waiting).toBe(false)
+  const events = n.end({ code: 1, signal: null, ranMs: 10, stderrTail: [] }).events
+  expect(events.some((e) => e.type === 'done')).toBe(false)
+  expect(events.some((e) => e.type === 'error')).toBe(true)
+})

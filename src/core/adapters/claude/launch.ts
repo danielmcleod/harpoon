@@ -213,6 +213,8 @@ export function buildArgv(i: ArgvInput): string[] {
       break
     }
     case 'edit': {
+      // Never the repository's own .claude settings: its hooks, helpers and environment would run outside every ask.
+      a.push('--setting-sources', 'user')
       a.push('--permission-prompt-tool', 'stdio', '--disallowedTools', 'AskUserQuestion')
       const rules = (i.nativeRules ?? []).filter((r) => r !== '' && !r.includes(',') && !/[\r\n\0]/.test(r))
       if (rules.length > 0) a.push('--allowedTools', joinList(rules))

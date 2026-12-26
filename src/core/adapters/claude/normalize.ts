@@ -102,6 +102,8 @@ export interface NormalizeStep {
   abort?: boolean
   /** The background work a held answer waits on just finished (the CLI should start its follow-up turn). */
   drained?: boolean
+  /** Frames of the main turn arrived while an answer is held: the follow-up turn is running (it may say nothing yet). */
+  active?: boolean
 }
 
 export interface EndInput {
@@ -323,7 +325,9 @@ export class ClaudeNormalizer {
       this.#status.push(f)
       if (this.#status.length > STATUS_FRAMES_MAX) this.#status.shift()
     }
-    switch (f['type']) {
+    const type = f['type']
+    if (this.#held !== undefined && (((type === 'stream_event' || type === 'assistant') && isMain(f)) || (type === 'system' && f['subtype'] === 'init'))) step.active = true
+    switch (type) {
       case 'stream_event':
         this.#streamEvent(f, step)
         break
@@ -734,7 +738,8 @@ export class ClaudeNormalizer {
     const failed = r.is_error === true || r.subtype !== 'success'
     if (!failed) {
       const text = this.#finalMsg !== '' ? this.#finalMsg : (r.result ?? '')
-      const total = this.#held === undefined ? usage : usage === undefined ? this.#held.usage : this.#held.usage === undefined ? usage : addUsage(this.#held.usage, usage)
+      // The CLI's totals already cover the whole process, the held turn included.
+      const total = usage ?? this.#held?.usage
       // Background shells or sub-agents still run: hold the answer; the CLI starts a new turn when they finish.
       if (this.#background.length > 0) {
         this.#held = { text, usage: total }
@@ -811,7 +816,9 @@ export class ClaudeNormalizer {
         key: USAGE_APPROX_META,
         value: { reason: 'resumed-without-base', source: turn !== undefined ? 'result.usage' : 'cumulative' },
       })
-      return turn ?? delta.usage
+      if (turn === undefined) return delta.usage
+      // One turn's own tokens: a held turn's come on top.
+      return this.#held?.usage !== undefined ? addUsage(this.#held.usage, turn) : turn
     }
     if (delta.approx) {
       step.signals.push({

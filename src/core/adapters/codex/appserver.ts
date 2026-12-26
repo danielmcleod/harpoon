@@ -235,7 +235,10 @@ export class CodexAppServerRun extends CodexRunBase {
       return
     }
     // The turn ended while sub-agents still run: wait for them (capped), then continue the turn with their reports.
-    if (this.n.waiting && this.#waitTimer === undefined) {
+    if (!this.n.waiting) {
+      clearTimeout(this.#waitTimer)
+      this.#waitTimer = undefined
+    } else if (this.#waitTimer === undefined) {
       this.#waitTimer = setTimeout(() => this.#apply(this.n.finishHeld()), this.timing.backgroundMs)
       this.#waitTimer.unref()
     }

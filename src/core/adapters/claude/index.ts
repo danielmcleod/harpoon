@@ -119,14 +119,14 @@ export function createClaudeAdapter(opts: ClaudeAdapterOptions = {}): ClaudeAdap
   let resolved: Promise<ResolveResult> | undefined
   let probed: Promise<ProbeResult> | undefined
 
-  const pathEnv = async (): Promise<string | undefined> =>
-    opts.pathEnv ?? (await resolvePathEnv({ env: baseEnv })).path
+  const pathEnv = async (force = false): Promise<string | undefined> =>
+    opts.pathEnv ?? (await resolvePathEnv({ env: baseEnv, force })).path
 
   const resolveBinary = (force = false): Promise<ResolveResult> => {
     if (resolved === undefined || force) {
       const p = opts.resolve
         ? opts.resolve(force)
-        : pathEnv().then((path) =>
+        : pathEnv(force).then((path) =>
             resolveCli(claudeCliSpec, {
               configuredPath: opts.configuredPath ?? null,
               env: baseEnv,

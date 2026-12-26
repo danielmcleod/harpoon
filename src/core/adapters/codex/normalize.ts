@@ -225,6 +225,8 @@ export class CodexNormalizer {
   }
 
   turnStarted(turnId: string): void {
+    // The follow-up turn runs: from here the pass ends with that turn (or its failure), not with the held answer.
+    if (this.#turnId === undefined) this.#held = false
     this.#turnId = turnId
   }
 
@@ -362,7 +364,7 @@ export class CodexNormalizer {
         return step
       case 'turn/started': {
         const id = str(rec(p['turn'])?.['id'])
-        if (id !== undefined) this.#turnId ??= id
+        if (id !== undefined && this.#turnId === undefined) this.turnStarted(id)
         step.signals.push({ type: 'liveness' })
         return step
       }
