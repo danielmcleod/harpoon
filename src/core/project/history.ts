@@ -53,15 +53,25 @@ export async function listHistory(root: string): Promise<ProjectHistory> {
   return { commits: commits.reverse(), unavailable: null }
 }
 
+/** A partial clone knows a file's old versions without having them, and Harpoon's git does not download: say how to. */
+async function assertDownloaded(root: string, sha: string, file: string): Promise<void> {
+  const at = `${sha}:./${inRepo(root, file)}`
+  if ((await git(root, ['rev-parse', '--verify', '--quiet', at])).ok)
+    throw new HarpoonError('NOT_FOUND', `This is a partial clone, and the design as of ${sha.slice(0, 7)} is not on this computer. To download it, run this in ${root}: git show ${at}`)
+}
+
 /** The model as committed at `sha` (repaired like any loaded project; `repairs` says what was wrong with it). */
 export async function snapshotAt(root: string, sha: string): Promise<{ model: Model; repairs: string[] }> {
   // The revision goes into a git argument: only a plain hash, never anything git could read as an option or a path.
   if (!SHA.test(sha)) throw new HarpoonError('VALIDATION', 'Not a commit hash.')
   const paths = projectPaths(root)
   const project = await git(root, ['show', '--no-textconv', `${sha}:./${inRepo(root, paths.project)}`])
-  if (!project.ok)
+  if (!project.ok) {
+    await assertDownloaded(root, sha, paths.project)
     throw new HarpoonError('NOT_FOUND', `The project file is not in commit ${sha.slice(0, 7)}.`)
+  }
   // Layouts arrived with the first saved positions: an older commit may have none.
   const layout = await git(root, ['show', '--no-textconv', `${sha}:./${inRepo(root, paths.layout)}`])
+  if (!layout.ok) await assertDownloaded(root, sha, paths.layout)
   return parseModelWithRepairs(project.out, layout.ok ? layout.out : null)
 }

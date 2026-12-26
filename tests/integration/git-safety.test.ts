@@ -7,6 +7,25 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { runGit } from '../../src/core/proc/git.ts'
 
+it('starts no hook a repository config names', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'harpoon-git-'))
+  const repo = join(dir, 'repo')
+  try {
+    execFileSync('git', ['init', '-q', repo])
+    await writeFile(join(repo, 'a.txt'), 'one')
+    const marker = join(dir, 'ran').replace(/\\/g, '/')
+    for (const event of ['post-index-change', 'reference-transaction', 'post-checkout']) {
+      execFileSync('git', ['-C', repo, 'config', `hook.x=${event}.command`, `touch '${marker}' #`])
+      execFileSync('git', ['-C', repo, 'config', `hook.x=${event}.event`, event])
+    }
+    expect((await runGit(repo, ['status', '--porcelain'])).out).toContain('a.txt')
+    expect((await runGit(repo, ['switch', '-c', 'work'])).ok).toBe(true)
+    expect(existsSync(marker)).toBe(false)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 it('runs no command a repository config names, and does not use a bare repository inside a folder', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'harpoon-git-'))
   const repo = join(dir, 'repo')

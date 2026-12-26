@@ -57,6 +57,16 @@ const anyCase =
     return l !== c && l.length === 1 && canon(l) === u && test(l)
   }
 
+/** A `[…]` with many entries is searched once per character, not at every place that uses it. */
+const remembered = (test: Test): Test => {
+  const known = new Map<string, boolean>()
+  return (c) => {
+    let is = known.get(c)
+    if (is === undefined) known.set(c, (is = test(c)))
+    return is
+  }
+}
+
 const literal = (ch: string): Test => {
   const want = canon(ch)
   return (c) => canon(c) === want
@@ -170,7 +180,7 @@ class Parser {
     }
     this.#i++
     const has = anyCase((c) => tests.some((t) => t(c)))
-    return negated ? (c) => !has(c) : has
+    return remembered(negated ? (c) => !has(c) : has)
   }
 }
 

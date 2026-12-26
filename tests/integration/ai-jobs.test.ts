@@ -245,6 +245,34 @@ it('a decision taken while a follow-up runs stands, and what the follow-up adds 
   expect(next?.ops.filter((o) => o.op === 'addNode').map((o) => o.node.id)).toEqual(['model-store'])
 }, 30_000)
 
+it('refines a comparison: an undone change is undone, and an accepted option stays on record beside what changed since', async () => {
+  const { ai, projects, proposals, passes } = await setup()
+  await projects.create(await tmp(), 'Shop', 'sample')
+  const run = await ai.start(request('solutions', 'Score payments'))
+  const answer = async (n: number, calls: { name: string; arguments: Record<string, unknown> }[]): Promise<void> => {
+    await expect.poll(() => passes.length).toBe(n)
+    await callTools(passes[n - 1], calls)
+    passes[n - 1]?.end()
+    await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  }
+  const add = (name: string) => ({ name: 'add_node', arguments: { name, kind: 'service' } })
+  const adds = (id: string): string[] | undefined => proposals.list().find((p) => p.id === id)?.ops.flatMap((o) => (o.op === 'addNode' ? [o.node.id] : []))
+  const a = `p-s-${run.id}-a`
+  await answer(1, [{ name: 'begin_option', arguments: { title: 'Alpha', approach: 'x' } }, add('Alpha svc')])
+  await ai.send(run.id, 'Add a cache')
+  await answer(2, [add('Extra cache')])
+  expect(adds(a)).toEqual(['alpha-svc', 'extra-cache'])
+  await ai.send(run.id, 'Take it out again')
+  await answer(3, [{ name: 'remove_node', arguments: { id: 'extra-cache' } }])
+  expect(adds(a)).toEqual(['alpha-svc'])
+
+  await proposals.accept(a)
+  await ai.send(run.id, 'Add a queue')
+  await answer(4, [add('Jobs')])
+  expect([adds(a), adds(`${a}-2`)]).toEqual([['alpha-svc'], ['jobs']])
+  expect(proposals.list().map((p) => [p.id, p.status]).sort()).toEqual([[a, 'accepted'], [`${a}-2`, 'pending']])
+}, 60_000)
+
 it('keeps the end of an answer when the app quits right after it', async () => {
   const { ai, projects, passes, conversations } = await setup()
   const p = await projects.create(await tmp(), 'Shop', 'sample')
@@ -252,6 +280,10 @@ it('keeps the end of an answer when the app quits right after it', async () => {
   await expect.poll(() => passes.length).toBe(1)
   passes[0]?.end()
   await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  // Also when another project opens right after it.
+  await projects.create(await tmp(), 'Other', 'blank')
+  await ai.loadHistory()
+  expect((await conversations.list(p.model.meta.id)).map((c) => c.view.status)).toEqual(['done'])
   await ai.shutdown()
   const saved = await conversations.list(p.model.meta.id)
   expect(saved.map((c) => [c.view.id, c.view.status])).toEqual([[run.id, 'done']])

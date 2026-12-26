@@ -55,11 +55,10 @@ interface OptionState {
   title: string
   approach: string
   draft: Draft
-  /**
-   * A saved option: its changes as they loaded. Accepted since, they may load as nothing at all, so what was saved
-   * stays until the agent changes the option.
-   */
-  loaded?: string
+  /** The proposal it was last loaded from or saved to (another comparison's, when it was put together from proposals). */
+  proposalId?: string
+  /** The draft as it was last loaded or saved: what differs from it is what the agent changed since. */
+  saved?: Model
 }
 
 interface RunState {
@@ -229,6 +228,10 @@ export class AiRunner {
     const pid = session.model.meta.id
     // A run with a job in flight stays (also while no CLI is running: starting, between passes); it saves its result
     // in its own project.
+    for (const r of this.#runs.values()) if (r.projectId !== pid && r.persistTimer != null) this.#saveNow(r)
+    await this.#saves
+    // Another project was opened meanwhile: its own load does the rest.
+    if (this.#o.projects.session !== session) return
     for (const [id, r] of this.#runs) {
       if (r.projectId === pid || r.busy) continue
       this.#forget(r)
@@ -1463,7 +1466,7 @@ The user adds: `
       } catch {
         // an option that no longer applies starts empty; the agent can rebuild it
       }
-      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft, loaded: JSON.stringify(draft.proposalOps()) })
+      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft, saved: draft.model, proposalId: pid })
     }
     s.active = s.options.length > 0 ? 0 : -1
     this.#syncOptions(s)
@@ -1478,13 +1481,39 @@ The user adds: `
     const sub = s.solutions
     const firstUser = v.turns.find((t) => t.role === 'user')?.text ?? ''
     const proposalIds: string[] = []
+    /** Options now saved as another proposal: what the comparison says about them follows. */
+    const movedTo = new Map<string, string>()
     for (const o of s.options) {
       o.draft.settlePlacement()
       const info = sub?.options.find((x) => x.key === o.key)
-      const id = `p-${setId}-${o.key.toLowerCase()}`
+      const firstId = `p-${setId}-${o.key.toLowerCase()}`
+      const from = o.proposalId ?? firstId
+      // One this comparison borrowed stays as it is; the refined option is a copy.
+      let id = from.startsWith(`p-${setId}-`) ? from : firstId
+      let existing = await this.#o.proposals.find(from, root)
+      let ops = o.draft.proposalOps()
+      if (existing !== undefined && o.saved !== undefined) {
+        const since = diffModels(o.saved, o.draft.model)
+        // Untouched: what was saved stands (accepted since, it may load as no changes at all).
+        if (since.length === 0) ops = existing.ops
+        else if (existing.status !== 'pending') {
+          // Accepted or discarded: that stays on record as it was, and what the agent changed since is decided on its own.
+          const fresh = new Draft(this.#modelOf(s))
+          try {
+            fresh.apply(since)
+            for (let n = 2; existing !== undefined; n++) existing = await this.#o.proposals.find((id = `${firstId}-${n}`), root)
+            o.draft = fresh
+            ops = fresh.proposalOps()
+          } catch (err) {
+            this.#activity(s, 'proposal', `Option ${o.key} was ${existing?.status ?? 'decided'} meanwhile, and the later changes do not fit the diagram as it is now: ${err instanceof Error ? err.message : String(err)}`, 'failed')
+            ops = existing?.ops ?? ops
+          }
+        }
+      }
+      movedTo.set(from, id)
+      o.proposalId = id
+      o.saved = o.draft.model
       proposalIds.push(id)
-      const existing = await this.#o.proposals.find(id, root)
-      const ops = o.draft.proposalOps()
       await this.#o.proposals.put(
         {
         id,
@@ -1497,7 +1526,7 @@ The user adds: `
         prompt: firstUser,
         createdAt: existing?.createdAt ?? Date.now(),
         status: existing?.status ?? 'pending',
-        ops: existing !== undefined && o.loaded === JSON.stringify(ops) ? existing.ops : ops,
+        ops,
         // A pass that ended without submitting (stopped, failed) leaves what is known about the option as it was.
         option: {
           solutionSetId: setId,
@@ -1513,6 +1542,7 @@ The user adds: `
     }
     const prev = (await listCollection(root, 'solutions')).find((x) => x.id === setId)
     const critId = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'criterion'
+    const now = (id: string): string => movedTo.get(id) ?? id
     const keyToId = new Map(s.options.map((o, i) => [o.key, proposalIds[i] ?? '']))
     const set: SolutionSet = {
       id: setId,
@@ -1524,10 +1554,10 @@ The user adds: `
       scores:
         sub !== null
           ? sub.options.flatMap((o) => o.scores.map((sc) => ({ option: keyToId.get(o.key) ?? '', criterion: critId(sc.criterion), score: sc.score, note: sc.note })).filter((x) => x.option !== ''))
-          : (prev?.scores ?? []),
-      recommendation: sub?.recommendation != null ? { option: keyToId.get(sub.recommendation.key) ?? '', why: sub.recommendation.why } : (prev?.recommendation ?? null),
+          : (prev?.scores ?? []).map((x) => ({ ...x, option: now(x.option) })),
+      recommendation: sub?.recommendation != null ? { option: keyToId.get(sub.recommendation.key) ?? '', why: sub.recommendation.why } : prev?.recommendation != null ? { ...prev.recommendation, option: now(prev.recommendation.option) } : null,
       status: prev?.status ?? 'open',
-      chosen: prev?.chosen ?? null,
+      chosen: prev?.chosen != null ? now(prev.chosen) : null,
       decisionId: prev?.decisionId ?? null,
       runId: v.id,
       createdAt: prev?.createdAt ?? Date.now(),

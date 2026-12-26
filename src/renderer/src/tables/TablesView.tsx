@@ -9,7 +9,7 @@ import type { SavedTable, TableTab } from '@shared/ipc.ts'
 import { TABLE_TABS } from '@shared/ipc.ts'
 import { dataClassCatalog, phasesInOrder } from '@shared/model/governance.ts'
 import { uniqueId } from '@shared/model/ids.ts'
-import { lintModel } from '@shared/model/lint.ts'
+import { useProblems } from '../panels/Problems.tsx'
 import type { Problem } from '@shared/model/lint.ts'
 import { resolveWithAi } from '../ai/resolve.ts'
 import { AI_NOTE_SHORT } from '../ai/AiNote.tsx'
@@ -66,7 +66,7 @@ export function TablesView(): React.JSX.Element {
   const editable = useStore((s) => s.ui.mode === 'edit')
   const selection = useStore((s) => s.ui.selection)
   const featureId = useStore((s) => s.ui.featureId)
-  const problems = useMemo(() => lintModel(model), [model])
+  const problems = useProblems()
   // The same columns from render to render: new ones would rebuild every cell, and a half-typed value with it, on
   // each change to the model. They read the model when they need it.
   const columns = useMemo(() => {

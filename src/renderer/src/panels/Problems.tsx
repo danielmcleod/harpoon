@@ -4,6 +4,7 @@ import { CircleAlert, FolderInput, Info, Sparkles, TriangleAlert, Wrench } from 
 import { useMemo, useState } from 'react'
 import { lintModel } from '@shared/model/lint.ts'
 import type { Problem, Severity } from '@shared/model/lint.ts'
+import type { Model } from '@shared/model/schema.ts'
 import { moveAllStraysOps, quickFix } from '@shared/model/quickfix.ts'
 import { Button } from '../components/ui/Button.tsx'
 import { cn } from '../lib/cn.ts'
@@ -22,9 +23,14 @@ const ICON: Record<Severity, { icon: typeof Info; cls: string }> = {
   info: { icon: Info, cls: 'text-info' },
 }
 
-export function useProblems(): ReturnType<typeof lintModel> {
+const checked = new WeakMap<Model, Problem[]>()
+
+/** The model's problems, worked out once for all the panels that show them. */
+export function useProblems(): Problem[] {
   const model = useModel()
-  return useMemo(() => lintModel(model), [model])
+  let found = checked.get(model)
+  if (found === undefined) checked.set(model, (found = lintModel(model)))
+  return found
 }
 
 /** A stable key for a problem (ticks survive edits that leave it in place). */
