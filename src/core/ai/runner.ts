@@ -13,7 +13,7 @@ import { HarpoonError } from '../errors.ts'
 import type { Logger } from '../log.ts'
 import type { ProjectManager } from '../project/manager.ts'
 import type { ProjectSession } from '../project/session.ts'
-import { isEmptySummary, summaryCounts } from '../../shared/model/diff.ts'
+import { diffModels, isEmptySummary, summaryCounts } from '../../shared/model/diff.ts'
 import { newRequestId } from '../../shared/ids.ts'
 import type { AiActivity, AiRunView, AiSelection, AiStartRequest, AiVendor } from '../../shared/ipc.ts'
 import type { NormalizedEvent } from '../../shared/events.ts'
@@ -54,6 +54,8 @@ interface OptionState {
   title: string
   approach: string
   draft: Draft
+  /** Its saved changes no longer apply (it was accepted, say), so the draft started empty: they are kept until it is rebuilt. */
+  unloaded?: boolean
 }
 
 interface RunState {
@@ -108,6 +110,8 @@ interface RunState {
   harpoonCalls: number
   sessionId: string | undefined
   submitted: { title: string; rationale: string; risks: string | null } | null
+  /** The draft as it was when its proposal was last saved. */
+  saved?: Model
   proposalSeq: number
   emitTimer: ReturnType<typeof setTimeout> | null
   draftTimer: ReturnType<typeof setTimeout> | null
@@ -778,8 +782,13 @@ export class AiRunner {
       const p = pid === null ? undefined : await this.#o.proposals.find(pid, s.cwd)
       if (p !== undefined && p.status !== 'pending' && s.view.mode !== 'solutions') {
         s.draft = new Draft(session.model)
+        s.base = session.model
         s.view.proposalId = null
         s.submitted = null
+      } else if (s.view.mode !== 'solutions' && s.base !== session.model && s.draft.proposalOps().length === 0) {
+        // Nothing staged: follow the diagram as the user edited it.
+        s.draft = new Draft(session.model)
+        s.base = session.model
       }
       // After a native plan: that pass kept no session, so a follow-up starts a normal pass that carries the plan.
       let carry = ''
@@ -1431,12 +1440,14 @@ The user adds: `
       const p = await this.#o.proposals.find(pid, root)
       if (p === undefined || p.option === null) continue
       const draft = new Draft(s.base)
+      let unloaded = false
       try {
         draft.apply(p.ops)
       } catch {
         // an option that no longer applies starts empty; the agent can rebuild it
+        unloaded = true
       }
-      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft })
+      s.options.push({ key: p.option.key, title: p.title, approach: p.option.summary, draft, unloaded })
     }
     s.active = s.options.length > 0 ? 0 : -1
     this.#syncOptions(s)
@@ -1457,20 +1468,29 @@ The user adds: `
       const id = `p-${setId}-${o.key.toLowerCase()}`
       proposalIds.push(id)
       const existing = await this.#o.proposals.find(id, root)
+      const ops = o.draft.proposalOps()
       await this.#o.proposals.put(
         {
         id,
         runId: v.id,
         title: o.title,
         rationale: info?.summary ?? o.approach,
-        risks: info?.risks ?? null,
+        risks: info !== undefined ? (info.risks ?? null) : (existing?.risks ?? null),
         vendor: v.vendor,
         mode: v.mode,
         prompt: firstUser,
         createdAt: existing?.createdAt ?? Date.now(),
         status: existing?.status ?? 'pending',
-        ops: o.draft.proposalOps(),
-        option: { solutionSetId: setId, key: o.key, summary: info?.summary ?? o.approach, pros: info?.pros ?? [], cons: info?.cons ?? [], effort: info?.effort ?? null },
+        ops: o.unloaded === true && ops.length === 0 && existing !== undefined ? existing.ops : ops,
+        // A pass that ended without submitting (stopped, failed) leaves what is known about the option as it was.
+        option: {
+          solutionSetId: setId,
+          key: o.key,
+          summary: info?.summary ?? o.approach,
+          pros: info?.pros ?? existing?.option?.pros ?? [],
+          cons: info?.cons ?? existing?.option?.cons ?? [],
+          effort: info !== undefined ? (info.effort ?? null) : (existing?.option?.effort ?? null),
+        },
         },
         root,
       )
@@ -1624,9 +1644,28 @@ The user adds: `
   async #saveProposal(s: RunState, draft: Draft, submitted: RunState['submitted']): Promise<string | null> {
     const v = s.view
     draft.settlePlacement()
+    const before = v.proposalId === null ? undefined : await this.#o.proposals.find(v.proposalId, s.cwd)
+    if (before !== undefined && before.status !== 'pending') {
+      // Accepted or discarded while this answer was being written: that decision stands. What the answer changed
+      // since becomes a proposal of its own, on the diagram as it is now.
+      const since = s.saved === undefined ? [] : diffModels(s.saved, draft.model)
+      if (since.length === 0) return null
+      const fresh = new Draft(this.#modelOf(s))
+      try {
+        fresh.apply(since)
+      } catch (err) {
+        this.#activity(s, 'proposal', `The proposal was ${before.status} meanwhile, and the later changes do not fit the diagram as it is now: ${err instanceof Error ? err.message : String(err)}`, 'failed')
+        return null
+      }
+      s.base = fresh.base
+      s.draft = fresh
+      draft = fresh
+      v.proposalId = null
+    }
     if (isEmptySummary(draft.summary())) return null
     const ops = draft.proposalOps()
     if (ops.length === 0) return null
+    s.saved = draft.model
     let id = v.proposalId
     if (id === null) {
       s.proposalSeq++

@@ -638,7 +638,7 @@ export function StrataView(): React.JSX.Element {
       <div className="absolute bottom-8 left-1/2 -translate-x-1/2">
         <TimeBar />
       </div>
-      <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 text-[11px] whitespace-nowrap text-muted-foreground">
+      <div className="pointer-events-none absolute inset-x-2 bottom-2 truncate text-center text-[11px] text-muted-foreground">
         Drag to orbit · Shift-drag to pan · Scroll to zoom · Double-click a node to go down a level
       </div>
     </div>

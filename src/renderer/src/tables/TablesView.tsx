@@ -4,7 +4,7 @@
 import type { Table } from '@tanstack/react-table'
 import { DropdownMenu } from 'radix-ui'
 import { Bookmark, Columns3, Download, Search, Sparkles, Trash2, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTable, TableTab } from '@shared/ipc.ts'
 import { TABLE_TABS } from '@shared/ipc.ts'
 import { dataClassCatalog, phasesInOrder } from '@shared/model/governance.ts'
@@ -177,7 +177,7 @@ export function TablesView(): React.JSX.Element {
   return (
     <div className="flex h-full min-h-0 flex-col bg-popover">
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
-        <div role="tablist" aria-label="Tables" className="flex items-center gap-0.5">
+        <div role="tablist" aria-label="Tables" className="flex min-w-0 flex-wrap items-center gap-0.5">
           {VIEW_TABS.map((t) => (
             <button
               key={t}
@@ -229,9 +229,12 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
     else if (r.value !== null) toast(`Saved ${r.value}`, 'info')
   }
 
-  const saveView = async (): Promise<void> => {
-    const name = window.prompt('Name this table view', `${TAB_LABEL[tab]} view`)
-    if (name === null || name.trim() === '') return
+  // Asked for in the toolbar: Electron has no window.prompt.
+  const [naming, setNaming] = useState<string | null>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const saveView = async (name: string): Promise<void> => {
+    setNaming(null)
+    if (name.trim() === '') return
     const id = uniqueId(name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'table', (x) => saved.some((v) => v.id === x))
     const r = await invoke('collection.put', { kind: 'tables', item: toSaved(id, name.trim(), tab, s) })
     if (!r.ok) toast(r.error.message, 'error')
@@ -245,7 +248,37 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
   const untrackedWork = tab === 'changes' ? untracked(model, changeRows(model).map((r) => ({ kind: r.entity, id: r.entityId, ...(r.nodeId !== null && r.entity === 'feature' ? { nodeId: r.nodeId } : {}) }))) : []
   const shownProblems = tab === 'problems' && table !== null ? table.getFilteredRowModel().flatRows.map((r) => (r.original as { problem?: Problem }).problem).filter((p): p is Problem => p !== undefined) : []
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      {naming !== null && (
+        <form
+          className="flex items-center gap-1"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void saveView(naming)
+          }}
+        >
+          <input
+            ref={nameRef}
+            value={naming}
+            maxLength={200}
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => setNaming(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return
+              e.stopPropagation()
+              setNaming(null)
+            }}
+            aria-label="Name this table view"
+            className="h-7 w-44 rounded-md border bg-background px-2 text-xs outline-none focus:border-ring"
+          />
+          <Button size="sm" type="submit" disabled={naming.trim() === ''}>
+            Save view
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setNaming(null)}>
+            Cancel
+          </Button>
+        </form>
+      )}
       {tab === 'changes' && editable && untrackedWork.length > 0 && (
         <Button size="sm" variant="outline" icon={<Sparkles />} onClick={() => void trackWithAi(untrackedWork)} title={`Create issues in your tracker for planned work that has none, and link them. ${AI_NOTE_SHORT}`}>
           Create issues for untracked ({untrackedWork.length})
@@ -308,7 +341,12 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
           </Button>
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenu.Content align="end" sideOffset={4} className={menu}>
+          <DropdownMenu.Content align="end" sideOffset={4} className={menu} onCloseAutoFocus={(e) => {
+              // The menu holds the focus until it is gone: only then can the name field take it.
+              if (nameRef.current === null) return
+              e.preventDefault()
+              nameRef.current.focus()
+            }}>
             {saved.length === 0 && <div className="px-2 py-1.5 text-muted-foreground">No saved table views yet.</div>}
             {saved.map((v) => (
               <DropdownMenu.Item key={v.id} onSelect={() => applySaved(v)} className={cn(item, 'group')}>
@@ -332,7 +370,7 @@ function Toolbar({ tab, table }: { tab: TableTab; table: Table<{ id: string }> |
             {editable && (
               <>
                 <DropdownMenu.Separator className="my-1 h-px bg-border" />
-                <DropdownMenu.Item onSelect={() => void saveView()} className={item}>
+                <DropdownMenu.Item onSelect={() => setNaming(`${TAB_LABEL[tab]} view`)} className={item}>
                   Save this setup as a view…
                 </DropdownMenu.Item>
               </>

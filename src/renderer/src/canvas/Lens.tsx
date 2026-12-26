@@ -18,7 +18,8 @@ export function Lens(): React.JSX.Element {
   const choose = (kind: LensKind): void => setUi({ lens: lens?.kind === kind ? null : { kind, hidden: [] } })
 
   return (
-    <Panel position="top-right">
+    // On a narrow canvas it goes under the breadcrumb instead of over it.
+    <Panel position="top-right" className="@max-[640px]:mt-14!">
       <div className="flex flex-col items-end gap-1.5">
         <div role="radiogroup" aria-label="Colour nodes by" className="flex items-center rounded-lg border bg-popover/90 p-0.5 text-xs shadow-sm backdrop-blur">
           <Layers className="mx-1.5 size-3.5 text-muted-foreground" />

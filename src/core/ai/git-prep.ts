@@ -4,8 +4,7 @@
 import { basename, dirname, join } from 'node:path'
 import type { GitPolicy } from '../../shared/ipc.ts'
 import { HarpoonError } from '../errors.ts'
-import { resolvePathEnv } from '../proc/path-env.ts'
-import { execCapture } from '../proc/spawn.ts'
+import { runGit } from '../proc/git.ts'
 
 export const DEFAULT_BRANCH_TEMPLATE = 'harpoon/{slug}'
 
@@ -30,10 +29,9 @@ export function branchName(template: string, slug: string, now = new Date()): st
 }
 
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
-  const path = (await resolvePathEnv()).path
-  const r = await execCapture('git', args, { cwd, env: { ...process.env, PATH: path, GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 60_000, killTree: true })
-  if (r.error !== undefined) throw new HarpoonError('SPAWN', `Could not run git (${r.error.message}). Install git, or choose "Follow the repository's instructions".`)
-  return { ok: r.code === 0, out: r.stdout.trim(), err: r.stderr.trim() }
+  const r = await runGit(cwd, args)
+  if (r.missing) throw new HarpoonError('SPAWN', `Could not run git (${r.err}). Install git, or choose "Follow the repository's instructions".`)
+  return { ok: r.ok, out: r.out.trimEnd(), err: r.err }
 }
 
 /** Uncommitted changes in the repository (paths as git prints them); empty when clean. */
@@ -41,7 +39,7 @@ export async function uncommitted(repo: string): Promise<string[]> {
   const r = await git(repo, ['status', '--porcelain'])
   if (!r.ok) throw new HarpoonError('VALIDATION', `${repo} is not a git repository (${r.err || 'git status failed'}).`)
   // Harpoon's own design files (.harpoon/) change as you work in Harpoon; a new branch carries them along.
-  return r.out === '' ? [] : r.out.split('\n').map((l) => l.slice(3)).filter((p) => !p.replace(/^"/, '').startsWith('.harpoon/'))
+  return r.out === '' ? [] : r.out.split('\n').map((l) => l.slice(3)).filter((p) => !/^"?(.*\/)?\.harpoon\//.test(p))
 }
 
 async function checkBranch(repo: string, branch: string): Promise<void> {

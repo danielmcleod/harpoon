@@ -4,8 +4,8 @@ import { relative } from 'node:path'
 import type { HistoryCommit, ProjectHistory } from '../../shared/ipc.ts'
 import type { Model } from '../../shared/model/schema.ts'
 import { HarpoonError } from '../errors.ts'
-import { resolvePathEnv } from '../proc/path-env.ts'
-import { execCapture } from '../proc/spawn.ts'
+import { runGit } from '../proc/git.ts'
+import type { GitResult } from '../proc/git.ts'
 import { parseModelWithRepairs, projectPaths } from './files.ts'
 
 /** The most recent commits shown; older history is left out. */
@@ -13,24 +13,7 @@ export const HISTORY_LIMIT = 300
 const SHA = /^[0-9a-f]{7,40}$/
 const FIELD = '\u001f'
 
-async function git(
-  cwd: string,
-  args: string[],
-): Promise<{ ok: boolean; out: string; err: string; missing: boolean }> {
-  const path = (await resolvePathEnv()).path
-  const r = await execCapture('git', args, {
-    cwd,
-    env: { ...process.env, PATH: path, GIT_TERMINAL_PROMPT: '0' },
-    timeoutMs: 30_000,
-    killTree: true,
-  })
-  return {
-    ok: r.error === undefined && r.code === 0,
-    out: r.stdout,
-    err: r.stderr.trim(),
-    missing: r.error !== undefined,
-  }
-}
+const git = (cwd: string, args: string[]): Promise<GitResult> => runGit(cwd, args, { timeoutMs: 30_000 })
 
 /** A project file's path as git wants it in `log -- <path>` and `show <rev>:./<path>`: relative, forward slashes. */
 function inRepo(root: string, file: string): string {
@@ -45,8 +28,10 @@ export async function listHistory(root: string): Promise<ProjectHistory> {
   if (!inside.ok)
     return {
       commits: [],
-      unavailable:
-        'This project is not in a git repository, so it has no history yet. Commit the .harpoon folder to start one.',
+      // Git refuses a folder another user owns: that is not the same as having no repository.
+      unavailable: /dubious ownership/i.test(inside.err)
+        ? `Git does not trust this folder, because another user owns it: ${inside.err.split('\n')[0] ?? ''}`
+        : 'This project is not in a git repository, so it has no history yet. Commit the .harpoon folder to start one.',
     }
   const log = await git(root, [
     'log',
@@ -73,10 +58,10 @@ export async function snapshotAt(root: string, sha: string): Promise<{ model: Mo
   // The revision goes into a git argument: only a plain hash, never anything git could read as an option or a path.
   if (!SHA.test(sha)) throw new HarpoonError('VALIDATION', 'Not a commit hash.')
   const paths = projectPaths(root)
-  const project = await git(root, ['show', `${sha}:./${inRepo(root, paths.project)}`])
+  const project = await git(root, ['show', '--no-textconv', `${sha}:./${inRepo(root, paths.project)}`])
   if (!project.ok)
     throw new HarpoonError('NOT_FOUND', `The project file is not in commit ${sha.slice(0, 7)}.`)
   // Layouts arrived with the first saved positions: an older commit may have none.
-  const layout = await git(root, ['show', `${sha}:./${inRepo(root, paths.layout)}`])
+  const layout = await git(root, ['show', '--no-textconv', `${sha}:./${inRepo(root, paths.layout)}`])
   return parseModelWithRepairs(project.out, layout.ok ? layout.out : null)
 }

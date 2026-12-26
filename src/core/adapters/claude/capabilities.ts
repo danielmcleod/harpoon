@@ -53,7 +53,8 @@ export const PLAN_EMPTY_MESSAGE =
 export const UNSUPPORTED_ASK_MESSAGE =
   'This tool needs an interactive prompt that Harpoon cannot show. Continue without it.'
 
-export const PLAN_SETTINGS = '{"useAutoModeDuringPlan":false}'
+/** A plan pass only reads: like the design passes, it runs no hooks (a cloned repository can bring its own). */
+export const PLAN_SETTINGS = '{"useAutoModeDuringPlan":false,"disableAllHooks":true}'
 export const READONLY_SETTINGS = '{"disableAllHooks":true}'
 /** C02: the read-only tool cut. */
 export const READONLY_DISALLOWED = ['Edit', 'Write', 'NotebookEdit', 'AskUserQuestion', 'Monitor'] as const

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -96,5 +96,24 @@ describe('saving a project', () => {
     await session.flush()
     expect(events.some((e) => e.kind === 'model' && e.source === 'external')).toBe(false)
     expect(await readFile(project, 'utf8')).toContain('"b"')
+  })
+
+  it('keeps a copy of a file it cannot read (a merge conflict) before saving over it', async () => {
+    const { session, events, project } = await open()
+    session.apply(addNode('a', 'A'))
+    await session.flush()
+    const conflict = `<<<<<<< HEAD\n${await readFile(project, 'utf8')}`
+    await writeFile(project, conflict)
+    await session.flush() // nothing of ours to write: the file is left as it is
+    expect(await readFile(project, 'utf8')).toBe(conflict)
+    expect(events.filter((e) => e.kind === 'toast')).toHaveLength(1)
+
+    session.apply(addNode('b', 'B', 2))
+    await session.flush()
+    expect(await readFile(project, 'utf8')).toContain('"b"')
+    const dir = join(project, '..')
+    const bak = (await readdir(dir)).filter((f) => f.endsWith('.bak'))
+    expect(bak).toHaveLength(1)
+    expect(await readFile(join(dir, bak[0] ?? ''), 'utf8')).toBe(conflict)
   })
 })

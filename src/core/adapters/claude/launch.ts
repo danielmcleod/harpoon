@@ -150,6 +150,9 @@ export function buildArgv(i: ArgvInput): string[] {
         'stdio',
         '--settings',
         PLAN_SETTINGS,
+        // Never the repository's own .claude settings (see the design passes below).
+        '--setting-sources',
+        'user',
         '--no-session-persistence',
         '--disallowedTools',
         joinList([

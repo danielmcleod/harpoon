@@ -1,11 +1,12 @@
 // Git before an Implement run, against a real temporary repository: a branch, a refusal on uncommitted changes, a
 // worktree beside the repository; and plan files named by date and title, kept inside the project.
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { branchName, prepareGit, removeWorktree, slugify } from '../../src/core/ai/git-prep.ts'
+import { branchName, prepareGit, removeWorktree, slugify, uncommitted } from '../../src/core/ai/git-prep.ts'
+import { runGit } from '../../src/core/proc/git.ts'
 import { savePlanFile } from '../../src/core/ai/plans.ts'
 
 const dirs: string[] = []
@@ -59,3 +60,28 @@ it('saves plans in the project’s plans folder, never outside it', async () => 
   expect(await savePlanFile({ root, plansDir: '.harpoon/plans', title: 'Add a fraud scorer', markdown: '# Plan B', now })).toMatch(/scorer-2\.md$/)
   await expect(savePlanFile({ root, plansDir: '../elsewhere', title: 'x', markdown: 'x', now })).rejects.toThrow(/inside the project/)
 })
+
+it('ignores changes to the design files, also when they are the first ones listed', async () => {
+  const dir = await repo()
+  await mkdir(join(dir, '.harpoon'))
+  await writeFile(join(dir, '.harpoon', 'project.json'), '{}')
+  execFileSync('git', ['-C', dir, 'add', '.'])
+  execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'design'])
+  await writeFile(join(dir, '.harpoon', 'project.json'), '{"a":1}')
+  expect(await uncommitted(dir)).toEqual([])
+  await writeFile(join(dir, 'README.md'), 'changed\n')
+  expect(await uncommitted(dir)).toEqual(['README.md'])
+}, 30_000)
+
+it.runIf(process.platform === 'win32')('never runs a git.exe that a repository brings along', async () => {
+  const dir = await repo()
+  await copyFile(join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'whoami.exe'), join(dir, 'git.exe'))
+  // Set by some shells, it hides the problem: a normally started app does not have it.
+  const saved = process.env['NoDefaultCurrentDirectoryInExePath']
+  delete process.env['NoDefaultCurrentDirectoryInExePath']
+  try {
+    expect((await runGit(dir, ['--version'])).out).toMatch(/^git version/)
+  } finally {
+    if (saved !== undefined) process.env['NoDefaultCurrentDirectoryInExePath'] = saved
+  }
+}, 30_000)

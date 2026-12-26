@@ -1,7 +1,7 @@
 // Proposals: an AI run's (or later, any) reviewed change set, kept in `.harpoon/proposals/<id>.json` so a plan can
 // wait for later. Accepting applies its ops (all, or a chosen subset) to the live model as one undoable step.
 import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { z } from 'zod'
 import type { EventBus } from '../bus.ts'
 import { HarpoonError } from '../errors.ts'
@@ -45,6 +45,8 @@ const SAFE_ID = /^[A-Za-z0-9._-]+$/
 
 async function readProposal(file: string): Promise<Proposal> {
   const p = ProposalFileZ.parse(JSON.parse(await readFile(file, 'utf8')))
+  // The id names the file it is saved to: one that is not this file's own could point anywhere on the disk.
+  if (!SAFE_ID.test(p.id) || `${p.id}.json` !== basename(file)) throw new Error('its id is not its file name')
   return { ...p, ops: parseOps(p.ops) }
 }
 
@@ -66,6 +68,7 @@ export class ProposalStore {
   #root: string | null = null
   /** Counts loads, so one that a later load overtook adds nothing. */
   #loads = 0
+  #loading: Promise<void> = Promise.resolve()
   readonly #bus: EventBus
   readonly #log: Logger
   readonly #projects: ProjectManager
@@ -80,7 +83,22 @@ export class ProposalStore {
    * Load the open project's saved proposals (call after a project opens). Opening another project while this still
    * reads files starts a new load; the overtaken one stops, so its proposals never land in the other project's list.
    */
-  async load(root: string | null): Promise<void> {
+  load(root: string | null): Promise<void> {
+    this.#loading = this.#read(root)
+    return this.#loading
+  }
+
+  /** The list once the project's proposals have all been read (the window asks for it as soon as a project opens). */
+  async loaded(): Promise<Proposal[]> {
+    // Another project may be opened while this waits.
+    for (let l: Promise<void> | null = null; l !== this.#loading; ) {
+      l = this.#loading
+      await l
+    }
+    return this.list()
+  }
+
+  async #read(root: string | null): Promise<void> {
     const mine = ++this.#loads
     this.#items.clear()
     this.#root = root
@@ -122,8 +140,8 @@ export class ProposalStore {
    * open again, never in the list of the one that happens to be open. Absent: the open project.
    */
   async put(p: Proposal, root?: string): Promise<void> {
+    if (!SAFE_ID.test(p.id)) throw new HarpoonError('VALIDATION', 'That proposal id cannot be a file name.')
     if (root !== undefined && root !== this.#root) {
-      if (!SAFE_ID.test(p.id)) throw new HarpoonError('VALIDATION', 'That proposal id cannot be a file name.')
       await writeJsonAtomic(join(projectPaths(root).proposalsDir, `${p.id}.json`), p, { mode: 0o644 })
       return
     }

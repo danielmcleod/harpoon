@@ -50,6 +50,8 @@ export class ProjectSession {
   #saving: Promise<void> = Promise.resolve()
   /** What is on disk as far as we know (last written or read), to tell our own writes from someone else's. */
   #lastTexts: { project: string; layout: string | null }
+  /** What someone else wrote that could not be taken in (merge conflict markers, say): kept aside before it is replaced. */
+  #unread: { project: string; layout: string | null } | null = null
   #watching = false
   #closed = false
   readonly #bus: EventBus
@@ -202,6 +204,12 @@ export class ProjectSession {
    */
   async #write(texts: { project: string; layout: string }): Promise<void> {
     const paths = projectPaths(this.root)
+    if (this.#unread !== null) {
+      const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14)
+      if (this.#unread.project !== this.#lastTexts.project) await writeFileAtomic(`${paths.project}.${stamp}.bak`, this.#unread.project, { mode: 0o644 })
+      if (this.#unread.layout !== null && this.#unread.layout !== this.#lastTexts.layout) await writeFileAtomic(`${paths.layout}.${stamp}.bak`, this.#unread.layout, { mode: 0o644 })
+      this.#unread = null
+    }
     await writeFileAtomic(paths.project, texts.project, { mode: 0o644 })
     this.#lastTexts = { project: texts.project, layout: this.#lastTexts.layout }
     await writeFileAtomic(paths.layout, texts.layout, { mode: 0o644 })
@@ -232,13 +240,20 @@ export class ProjectSession {
     const layout = await readFile(paths.layout, 'utf8').catch(() => null)
     if (project === null) return false
     const last = this.#lastTexts
-    if (project === last.project && layout === last.layout) return false
+    if (project === last.project && layout === last.layout) {
+      this.#unread = null
+      return false
+    }
+    // Already reported, and still as it was: the next save keeps it aside.
+    if (this.#unread !== null && project === this.#unread.project && layout === this.#unread.layout) return false
     let disk: Model
     let repairs: string[]
     try {
       ;({ model: disk, repairs } = parseModelWithRepairs(project, layout))
     } catch (err) {
-      this.#log.warn('ignoring an unreadable external change', { err: err instanceof Error ? err.message : String(err) })
+      const msg = err instanceof Error ? err.message : String(err)
+      this.#log.warn('an external change could not be read', { err: msg })
+      this.#leaveUnread({ project, layout }, `The project files were changed outside Harpoon and cannot be read, perhaps because of a merge conflict (${msg})`)
       return false
     }
     // The same model as we last saw, only written differently (line endings, a formatter): nothing to take in, and
@@ -261,10 +276,11 @@ export class ProjectSession {
       // What is on disk stays unseen (#lastTexts as it was): the next change saved here goes over it.
       const msg = err instanceof Error ? err.message : String(err)
       this.#log.error('an external change could not be loaded', { err: msg })
-      this.#bus.emit({ kind: 'toast', level: 'error', message: `Changes made outside Harpoon could not be loaded (${msg}). The next change saved here replaces them.` })
+      this.#leaveUnread({ project, layout }, `Changes made outside Harpoon could not be loaded (${msg})`)
       return false
     }
     this.#lastTexts = { project, layout }
+    this.#unread = null
     if (step === null) return false
     // External edits come in as one undoable step.
     this.#undo.push({ source: 'external', label: 'external change', ops: step.ops, inverse: step.inverse, coalesceKey: null, at: Date.now() })
@@ -282,6 +298,11 @@ export class ProjectSession {
     this.#bus.emit({ kind: 'toast', level: 'info', message: 'Loaded changes made outside Harpoon. Undo to revert them.' })
     if (repairs.length > 0) this.#bus.emit({ kind: 'toast', level: 'warn', message: repairNotice(repairs) })
     return true
+  }
+
+  #leaveUnread(texts: { project: string; layout: string | null }, why: string): void {
+    this.#unread = texts
+    this.#bus.emit({ kind: 'toast', level: 'error', message: `${why}. The next change saved here replaces them and keeps a .bak copy beside them.` })
   }
 
   async close(): Promise<void> {

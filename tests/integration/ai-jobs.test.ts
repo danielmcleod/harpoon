@@ -1,7 +1,7 @@
 // One job per conversation, and a result that lands in the conversation's own project: the runner driven with a CLI
 // adapter that only does what the test tells it to.
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -202,4 +202,56 @@ it('saves a proposal in the project the conversation belongs to, not the one ope
   // Back in its project, the proposal is there to review.
   await projects.open(a.root)
   await expect.poll(() => proposals.list().map((p) => p.id)).toEqual([`p-${run.id}`])
+}, 30_000)
+
+/** Call Harpoon's tools as the CLI of `pass` would. */
+async function callTools(pass: FakePass | undefined, calls: { name: string; arguments: Record<string, unknown> }[]): Promise<string[]> {
+  if (pass?.o.mcp === undefined) throw new Error('no MCP route')
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const transport = new StreamableHTTPClientTransport(new URL(pass.o.mcp.url), { requestInit: { headers: { Authorization: `Bearer ${pass.o.env?.[MCP_TOKEN_ENV] ?? ''}` } } })
+  await client.connect(transport as unknown as Parameters<Client['connect']>[0])
+  const out: string[] = []
+  for (const c of calls) out.push(JSON.stringify((await client.callTool(c)).content))
+  await client.close()
+  return out
+}
+
+it('a decision taken while a follow-up runs stands, and what the follow-up adds becomes its own proposal', async () => {
+  const { ai, projects, proposals, passes } = await setup()
+  await projects.create(await tmp(), 'Shop', 'sample')
+  const run = await ai.start(request('plan', 'Add a fraud scorer'))
+  await expect.poll(() => passes.length).toBe(1)
+  await callTools(passes[0], [{ name: 'add_node', arguments: { name: 'Fraud scorer', kind: 'service' } }])
+  passes[0]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+
+  await ai.send(run.id, 'Why this way?')
+  await expect.poll(() => passes.length).toBe(2)
+  await proposals.accept(`p-${run.id}`)
+  passes[1]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  expect(proposals.list().map((p) => p.status)).toEqual(['accepted'])
+
+  // The next answer sees the diagram as it is now, and proposes only what is new.
+  projects.apply({ ops: [{ op: 'updateNode', id: 'fraud-scorer', patch: { name: 'Risk scorer' } }] })
+  await ai.send(run.id, 'Add a model store')
+  await expect.poll(() => passes.length).toBe(3)
+  const [found] = await callTools(passes[2], [{ name: 'get_node', arguments: { id: 'fraud-scorer' } }, { name: 'add_node', arguments: { name: 'Model store', kind: 'database' } }])
+  expect(found).toContain('Risk scorer')
+  passes[2]?.end()
+  await expect.poll(() => statusOf(ai, run.id)).toBe('done')
+  const next = proposals.list().find((p) => p.status === 'pending')
+  expect(next?.ops.filter((o) => o.op === 'addNode').map((o) => o.node.id)).toEqual(['model-store'])
+}, 30_000)
+
+it('never loads a proposal whose id would write outside its folder', async () => {
+  const { projects, proposals } = await setup()
+  const p = await projects.create(await tmp(), 'Shop', 'blank')
+  const dir = projectPaths(p.root).proposalsDir
+  const item = { runId: 'r', title: 'T', rationale: '', risks: null, vendor: 'claude', mode: 'plan', prompt: '', createdAt: 1, status: 'pending', ops: [] }
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'x.json'), JSON.stringify({ ...item, id: '../../../victim' }))
+  await writeFile(join(dir, 'ok.json'), JSON.stringify({ ...item, id: 'ok' }))
+  await projects.open(p.root)
+  expect((await proposals.loaded()).map((x) => x.id)).toEqual(['ok'])
 }, 30_000)
