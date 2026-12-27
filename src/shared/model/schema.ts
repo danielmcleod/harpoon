@@ -214,6 +214,14 @@ export const ResilienceZ = z.object({
 })
 export type Resilience = z.infer<typeof ResilienceZ>
 
+/** What running one part costs, without the parts inside it (in the project's currency). */
+export const CostZ = z.object({
+  monthly: z.number().min(0).max(1e12),
+  /** What the figure is based on: a bill, a quote, a price list. */
+  note: Nullable(Text(500)),
+})
+export type Cost = z.infer<typeof CostZ>
+
 /** A hard dependency fails its caller when it fails; a soft one only degrades it (fallback, cache, async). */
 export const DEPENDENCIES = ['hard', 'soft'] as const
 
@@ -256,6 +264,7 @@ const nodeShape = {
   lockedFields: z.array(ShortText).max(50),
   sim: N(NodeSimZ),
   resilience: N(ResilienceZ),
+  cost: N(CostZ),
 }
 export const NodeZ = z.object(
   withDefaults(nodeShape, {
@@ -286,6 +295,7 @@ export const NodeZ = z.object(
     lockedFields: [],
     sim: null,
     resilience: null,
+    cost: null,
   }),
 )
 export type HxNode = z.infer<typeof NodeZ>
@@ -411,8 +421,10 @@ const flowShape = {
   steps: z.array(FlowStepZ).max(500),
   /** Share of simulated traffic that follows this flow (relative weight). */
   weight: z.number().min(0),
+  /** The longest the caller should wait for it, in ms (null: no target). */
+  targetMs: N(z.number().min(0).max(1e9)),
 }
-export const FlowZ = z.object(withDefaults(flowShape, { description: '', steps: [], weight: 1 }))
+export const FlowZ = z.object(withDefaults(flowShape, { description: '', steps: [], weight: 1, targetMs: null }))
 export type HxFlow = z.infer<typeof FlowZ>
 
 // ---- layout ------------------------------------------------------------------------------------------------
@@ -475,6 +487,19 @@ export const PhaseZ = z.object({
 })
 export type Phase = z.infer<typeof PhaseZ>
 
+/** What the team decided about a threat the review finds (matched by its key; the threats themselves are recomputed). */
+export const THREAT_STATUSES = ['mitigated', 'planned', 'accepted'] as const
+export type ThreatStatus = (typeof THREAT_STATUSES)[number]
+export const ThreatDecisionZ = z.object({
+  /** The threat's key: `<kind>:<node or connector id>`. */
+  threat: Text(200),
+  status: z.enum(THREAT_STATUSES),
+  /** The control in place, the plan, or why the risk is acceptable. */
+  note: Text(2000).default(''),
+  at: z.number().int().min(0).default(0),
+})
+export type ThreatDecision = z.infer<typeof ThreatDecisionZ>
+
 const metaShape = {
   id: IdZ,
   name: ShortText.min(1),
@@ -487,8 +512,11 @@ const metaShape = {
   /** Custom architecture rules (checked with the built-in problems) and prose guidelines (fed to AI designs). */
   rules: z.array(RuleZ).max(500),
   guidelines: z.array(GuidelineZ).max(500),
+  /** ISO 4217 code every cost is in. */
+  currency: z.string().regex(/^[A-Z]{3}$/, 'use a three-letter currency code, such as USD'),
+  threatDecisions: z.array(ThreatDecisionZ).max(5000),
 }
-export const MetaZ = z.object(withDefaults(metaShape, { description: '', repos: [], teams: [], dataClasses: [], phases: [], rules: [], guidelines: [] }))
+export const MetaZ = z.object(withDefaults(metaShape, { description: '', repos: [], teams: [], dataClasses: [], phases: [], rules: [], guidelines: [], currency: 'USD', threatDecisions: [] }))
 export type ProjectMeta = z.infer<typeof MetaZ>
 
 /** `.harpoon/project.json` as written: arrays sorted by id, so git diffs stay small. */

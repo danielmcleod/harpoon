@@ -102,9 +102,12 @@ export function arrivalRank(m: Model, e: { status: HxNode['status']; phase: stri
   return e.status === 'planned' || e.status === 'in-progress' ? i : -1
 }
 
-/** The model with working notes blanked (shared exports leave them out unless asked). */
+/** The model without what is for the team only: working notes, costs, decisions about threats (shared exports leave them out unless asked). */
 export function withoutNotes(m: Model): Model {
   const strip = <T extends { notes: string }>(r: Record<string, T>): Record<string, T> =>
     Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.notes === '' ? v : { ...v, notes: '' }]))
-  return { ...m, nodes: strip(m.nodes), connectors: strip(m.connectors), boundaries: strip(m.boundaries) }
+  // What was decided about threats lists the system's accepted weaknesses: for the team, like the notes.
+  const meta = m.meta.threatDecisions.length === 0 ? m.meta : { ...m.meta, threatDecisions: [] }
+  const nodes = Object.fromEntries(Object.entries(strip(m.nodes)).map(([k, n]) => [k, n.cost === null ? n : { ...n, cost: null }]))
+  return { ...m, meta, nodes, connectors: strip(m.connectors), boundaries: strip(m.boundaries) }
 }

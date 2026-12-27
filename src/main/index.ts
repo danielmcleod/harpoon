@@ -112,7 +112,10 @@ function onReady(core: Core, log: Logger): void {
     const decisions = await listCollection(session.root, 'decisions')
     const project = session.view()
     // The viewer is made to be shared: the model only, not this machine's path or the undo history.
-    const shared = { root: '', version: project.version, model: view.includeNotes === true ? project.model : withoutNotes(project.model), history: { canUndo: false, canRedo: false, undoLabel: null, redoLabel: null, undo: [], redo: [] } }
+    // It never shows the threat review, so it does not carry the decisions either.
+    const full = view.includeNotes === true ? project.model : withoutNotes(project.model)
+    const model = { ...full, meta: { ...full.meta, threatDecisions: [] } }
+    const shared = { root: '', version: project.version, model, history: { canUndo: false, canRedo: false, undoLabel: null, redoLabel: null, undo: [], redo: [] } }
     return buildViewerHtml(template, join(here, '../viewer'), { project: shared, view, views, decisions })
   }
 

@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import type { Proposal, SolutionSet } from '@shared/ipc.ts'
 import { optionFacts } from '@shared/model/compare.ts'
 import type { OptionFacts } from '@shared/model/compare.ts'
+import { formatMoney } from '@shared/model/cost.ts'
 import { dataClassLabel, phasesInOrder } from '@shared/model/governance.ts'
 import { ancestorsOf } from '@shared/model/queries.ts'
 import type { Model } from '@shared/model/schema.ts'
@@ -79,6 +80,15 @@ export function CompareView({ set }: { set: SolutionSet }): React.JSX.Element {
     { label: 'Data exposure', hint: 'Regulated data reaching more components than before', cell: (f) => (f.dataExposure.length === 0 ? '—' : f.dataExposure.map((d) => `${dataClassLabel(model.meta, d.cls)} +${d.more}`).join(', ')) },
     { label: 'New problems', hint: 'Problems that appear with it', cell: (f) => (f.newProblems === 0 ? '—' : <span className="text-[var(--hx-warn)]">{f.newProblems}</span>) },
     { label: 'Impact', hint: 'Existing components that depend on what it changes', cell: (f) => (f.impact === 0 ? '—' : `${f.impact} upstream`) },
+    {
+      label: 'Monthly cost',
+      hint: 'What it adds to or takes off the monthly bill, from the cost entered on each part',
+      cell: (f) => {
+        const gap = f.cost.unknown === 0 ? '' : `${f.cost.unknown} new ${f.cost.unknown === 1 ? 'part has' : 'parts have'} no figure`
+        if (f.cost.delta === 0) return gap === '' ? '—' : gap
+        return `${formatMoney(f.cost.delta, model.meta.currency, { signed: true })}${gap === '' ? '' : `, ${gap}`}`
+      },
+    },
   ]
 
   return (

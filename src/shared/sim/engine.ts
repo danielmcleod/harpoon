@@ -197,7 +197,7 @@ const OWN_UNIT_KINDS: ReadonlySet<NodeKind> = new Set(['database', 'cache', 'que
  * The node whose capacity serves `id`: itself when it has sim params or is a data store / broker / outside service
  * (those scale on their own); otherwise the nearest ancestor with params (a service's processes share its capacity).
  */
-function unitOf(m: Model, id: string): string {
+export function unitOf(m: Model, id: string): string {
   const n = m.nodes[id]
   if (n === undefined || n.sim?.capacityRps != null || OWN_UNIT_KINDS.has(n.kind)) return id
   for (const a of ancestorsOf(m, id)) if (a.sim?.capacityRps != null) return a.id

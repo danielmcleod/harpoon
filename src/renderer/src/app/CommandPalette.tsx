@@ -10,8 +10,10 @@ import {
   Crosshair,
   Expand,
   FileJson,
+  FileSearch,
   FolderGit2,
   FolderOpen,
+  GitPullRequest,
   Hexagon,
   Home,
   Layers,
@@ -27,6 +29,7 @@ import {
   Presentation,
   Redo2,
   Scale,
+  ScanSearch,
   Search,
   Settings2,
   Shrink,
@@ -41,6 +44,7 @@ import type { AiMode } from '@shared/ipc.ts'
 import { LENS_KINDS, LENS_LABEL } from '../canvas/lensMarks.ts'
 import { nodeMatches } from '../canvas/useScene.ts'
 import { Kbd } from '../components/ui/Kbd.tsx'
+import { openChecks } from '../checks/openChecks.ts'
 import { openHelp } from '../help/HelpDialog.tsx'
 import { kindIcon, nodeColor } from '../lib/icons.tsx'
 import { KEYS, useShortcut } from '../lib/keys.ts'
@@ -256,7 +260,7 @@ function commands(): Cmd[] {
     s.ai.highlight !== null && {
       id: 'highlight-off',
       group: 'Diagram',
-      label: 'Clear the AI highlight',
+      label: 'Clear the highlight',
       icon: X,
       more: 'dim',
       run: clearHighlight,
@@ -356,6 +360,10 @@ function commands(): Cmd[] {
     !viewer && ask('explain', 'explain the architecture', 'question'),
     !viewer && ask('document', 'document from the code', 'descriptions'),
     !viewer && ask('drift', 'sync with the code', 'drift'),
+    !viewer && { id: 'check-changes', group: 'Actions', label: 'What does this branch touch?', icon: GitPullRequest, more: 'code checks pull request impact changes git diff review', run: () => openChecks('changes') },
+    !viewer && { id: 'check-evidence', group: 'Actions', label: 'Check links to code', icon: FileSearch, more: 'code checks stale evidence moved missing files', run: () => openChecks('evidence') },
+    !viewer && { id: 'check-scan', group: 'Actions', label: 'Scan files (Terraform, OpenAPI, compose…)', icon: ScanSearch, more: 'code checks import asyncapi swagger kubernetes no ai', run: () => openChecks('scan') },
+    !viewer && { id: 'check-traffic', group: 'Actions', label: 'Compare with real traffic…', icon: Activity, more: 'code checks opentelemetry otlp jaeger zipkin traces import', run: () => openChecks('traffic') },
     !viewer && {
       id: 'settings',
       group: 'Actions',

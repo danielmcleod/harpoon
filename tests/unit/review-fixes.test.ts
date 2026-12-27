@@ -191,7 +191,7 @@ describe('review fixes: model and exports', () => {
     const base = build([
       node('api'), node('old'), node('db'), link('c1', 'api', 'old'), link('c2', 'api', 'db'),
       { op: 'addBoundary', boundary: { id: 'pci', name: 'PCI', parentId: null, type: 'vpc', description: '', notes: '', team: null, dataClasses: [], nodeIds: ['old', 'db'] } },
-      { op: 'addFlow', flow: { id: 'pay', name: 'Pay', description: '', weight: 1, steps: [{ connectorId: 'c1', direction: 'A', note: null }, { connectorId: 'c2', direction: 'A', note: null }] } },
+      { op: 'addFlow', flow: { id: 'pay', name: 'Pay', description: '', weight: 1, targetMs: null, steps: [{ connectorId: 'c1', direction: 'A', note: null }, { connectorId: 'c2', direction: 'A', note: null }] } },
     ])
     const after = applyOps(base, [{ op: 'removeConnector', id: 'c1' }, { op: 'removeNode', id: 'old' }]).model
     const ops = diffModels(base, after).filter((o) => o.op !== 'removeNode' && o.op !== 'removeConnector')
@@ -222,7 +222,7 @@ describe('review fixes: model and exports', () => {
     const contract = { kind: 'text', body: 'before\n```\nafter' }
     const m = build([
       node('a', { name: 'Bad\u000bname C#', features: [{ id: 'f', name: 'F', contract }] }), node('b'), link('c1', 'a', 'b'),
-      ...['one', 'two'].map((id): Op => ({ op: 'addFlow', flow: { id, name: id, description: '', weight: 1, steps: [{ connectorId: 'c1', direction: 'A', note: null }] } })),
+      ...['one', 'two'].map((id): Op => ({ op: 'addFlow', flow: { id, name: id, description: '', weight: 1, targetMs: null, steps: [{ connectorId: 'c1', direction: 'A', note: null }] } })),
     ])
     const view = { style: 'hex', expanded: ['a'], focusId: null, theme: 'dark', includeNotes: false } as unknown as Parameters<typeof renderExport>[2]
     for (const f of ['svg', 'drawio'] as const) expect(renderExport(m, f, view).content).not.toContain('\u000b')

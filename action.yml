@@ -1,0 +1,44 @@
+# Runs Harpoon's architecture check on a pull request. See docs/ci.md.
+name: Harpoon architecture check
+description: Fails a pull request that breaks an architecture rule, and shows what the change touches on the diagram.
+inputs:
+  project:
+    description: Folder that holds .harpoon
+    default: .
+  base:
+    description: Branch or commit to compare with (default on pull requests, the target branch)
+    default: ''
+  fail-on:
+    description: error, warn or none
+    default: error
+  threats:
+    description: Set to true to include threats nobody has decided on
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - name: Install Harpoon's check
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: npx --yes pnpm@10.28.0 install --frozen-lockfile --ignore-scripts
+    - name: Check the architecture
+      shell: bash
+      # Through the environment, never pasted into the script: a branch name can hold shell syntax.
+      env:
+        HARPOON: ${{ github.action_path }}/src/cli/harpoon.ts
+        PROJECT: ${{ inputs.project }}
+        BASE: ${{ inputs.base }}
+        TARGET: ${{ github.base_ref }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        THREATS: ${{ inputs.threats }}
+      run: |
+        if [ -z "$BASE" ] && [ -n "$TARGET" ]; then BASE="origin/$TARGET"; fi
+        args=(--format github --fail-on "$FAIL_ON" --base "$BASE" --summary "$GITHUB_STEP_SUMMARY")
+        if [ "$THREATS" = "true" ]; then args+=(--threats); fi
+        status=0
+        node "$HARPOON" check "$PROJECT" "${args[@]}" || status=$?
+        if [ -n "$BASE" ]; then node "$HARPOON" impact "$PROJECT" --base "$BASE" --summary "$GITHUB_STEP_SUMMARY" || true; fi
+        exit $status

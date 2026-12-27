@@ -12,6 +12,7 @@ import { edit } from '../state/actions.ts'
 import { setUi, useStore } from '../state/store.ts'
 import { useModel } from '../canvas/useScene.ts'
 import { FlowSequence } from './FlowSequence.tsx'
+import { FlowTarget } from './FlowTarget.tsx'
 import { TextInput } from './inspector/fields.tsx'
 
 export function FlowList({ readOnly }: { readOnly: boolean }): React.JSX.Element {
@@ -92,6 +93,7 @@ export function FlowList({ readOnly }: { readOnly: boolean }): React.JSX.Element
               )
             })}
           </ol>
+          <FlowTarget key={active.id} flow={active} readOnly={readOnly} />
           <Button size="sm" variant="ghost" className="mt-1" icon={<ChartNoAxesGantt />} disabled={active.steps.length === 0} onClick={() => setSequence(true)}>
             Sequence diagram
           </Button>

@@ -134,7 +134,7 @@ export function ExportMenu(): React.JSX.Element {
             className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs outline-none data-highlighted:bg-accent"
           >
             <span className="flex size-4 items-center justify-center rounded border">{notes && <Check className="size-3" />}</span>
-            Include working notes in exports
+            Include working notes and costs (docs also get the threat review)
           </DropdownMenu.CheckboxItem>
           <MenuItem icon={<Package />} onSelect={() => void saveBundle()}>
             Share bundle (.zip)…

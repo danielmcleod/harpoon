@@ -1,11 +1,13 @@
 // A service (any node): identity, description, its feature catalog (master list; the detail opens beside it),
 // connections, inner architecture, evidence and simulation parameters.
+import { useRef } from 'react'
 import { openNote } from '../../notes/noteActions.ts'
 import { useNotes } from '../../notes/notesStore.ts'
 import { adrNumber } from '@shared/export/adr.ts'
 import { openRecord } from '../../records/decide.ts'
 import { useRecords } from '../../records/recordsStore.ts'
 import { ArrowDownRight, ArrowUpLeft, Cable, Crosshair, Maximize2, Minimize2, Plus, Trash2 } from 'lucide-react'
+import { costOfSubtree, formatMoney } from '@shared/model/cost.ts'
 import { effectiveTeam } from '@shared/model/governance.ts'
 import { HOSTING_LABEL, KIND_INFO } from '@shared/model/kinds.ts'
 import { uniqueId } from '@shared/model/ids.ts'
@@ -58,6 +60,8 @@ export function NodeInspector({ node: n, readOnly }: { node: HxNode; readOnly: b
   const { upstream, downstream, connectors: crossing } = subtreeNeighbours(model, n.id)
   const sim: NodeSim = n.sim ?? { capacityRps: null, latencyMs: null, errorRate: null, entryRps: null }
   const scope = useDataScope().get(n.id)
+  // Kept while the figure is cleared to type another.
+  const costNote = useRef<{ id: string; note: string | null }>({ id: n.id, note: null })
   const team = effectiveTeam(model, n.id)
 
   const addFeature = (): void => {
@@ -260,6 +264,21 @@ export function NodeInspector({ node: n, readOnly }: { node: HxNode; readOnly: b
       <NodeProblems nodeId={n.id} name={n.name} editable={!readOnly} />
 
       <ResilienceSection node={n} readOnly={readOnly} />
+
+      <Section title="Cost" defaultOpen={n.cost !== null}>
+        <Row label="Per month" hint="What it costs to run each month, all instances together">
+          <NumberInput value={n.cost?.monthly ?? null} suffix={model.meta.currency} min={0} max={1e12} placeholder="not known" readOnly={readOnly} onChange={(v) => {
+              if (n.cost !== null) costNote.current = { id: n.id, note: n.cost.note }
+              patchNode(n.id, { cost: v === null ? null : { monthly: v, note: n.cost?.note ?? (costNote.current.id === n.id ? costNote.current.note : null) } }, 'cost')
+            }} />
+        </Row>
+        {n.cost !== null && (
+          <Row label="Based on" hint="Where the figure comes from">
+            <TextInput value={n.cost.note ?? ''} placeholder="e.g. db.r6g.large, two zones" readOnly={readOnly} onChange={(note) => n.cost !== null && patchNode(n.id, { cost: { ...n.cost, note: orNull(note.slice(0, 500)) } }, 'cost.note')} />
+          </Row>
+        )}
+        {kids.length > 0 && costOfSubtree(model, n.id) !== (n.cost?.monthly ?? 0) && <p className="text-[11px] text-muted-foreground">{formatMoney(costOfSubtree(model, n.id), model.meta.currency)} a month with everything inside it.</p>}
+      </Section>
 
       <Section title="Simulation" defaultOpen={false}>
         <Row label="Capacity" hint="Requests per second before it saturates">

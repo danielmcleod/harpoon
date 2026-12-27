@@ -16,6 +16,8 @@ import { Sparkline } from './Sparkline.tsx'
 import { LoadSection } from './LoadSection.tsx'
 import { clock } from './Timeline.tsx'
 import { fmtRps } from './load.ts'
+import { slackText, waitText } from '../panels/FlowTarget.tsx'
+import { flowTargets, slaMisses } from '@shared/sim/targets.ts'
 import { fixFailures, investigateTraffic, reviewFlows } from './investigate.ts'
 import { lintModel } from '@shared/model/lint.ts'
 import { useTrafficBreaks } from './useTrafficBreaks.ts'
@@ -109,6 +111,8 @@ export function SimPanel(): React.JSX.Element {
       <LoadSection />
 
       {frame !== null && frame.t > 0 && <Failing frame={frame} />}
+
+      {frame !== null && frame.t > 0 && <Targets frame={frame} />}
 
       <TrafficStops />
 
@@ -313,6 +317,47 @@ export function SimPanel(): React.JSX.Element {
         )}
       </section>
     </aside>
+  )
+}
+
+/** Flow targets and what features promise, against this moment of the simulation. */
+function Targets({ frame }: { frame: Frame }): React.JSX.Element | null {
+  const model = useStore((s) => s.project?.model)
+  const flows = useMemo(() => (model === undefined ? [] : flowTargets(model, frame)), [model, frame])
+  const missed = useMemo(() => (model === undefined ? [] : slaMisses(model, frame)), [model, frame])
+  if (model === undefined || flows.length + missed.length === 0) return null
+  const over = flows.filter((f) => f.over).length + missed.length
+  return (
+    <section className="border-b p-3">
+      <h3 className="mb-2 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">Targets{over > 0 ? ` (${over} missed)` : ''}</h3>
+      <ul className="flex flex-col gap-1.5 text-[11.5px]">
+        {flows.map((l) => (
+          <li key={l.flowId}>
+            <div className="flex items-baseline gap-2">
+              <span className="min-w-0 flex-1 truncate font-medium">{model.flows[l.flowId]?.name}</span>
+              <span className={cn('font-mono tabular-nums', l.over ? 'text-destructive' : 'text-success')}>{waitText(l.totalMs)}</span>
+              <span className="text-muted-foreground tabular-nums">of {waitText(l.targetMs ?? 0)}</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">{slackText(model, l)}</p>
+          </li>
+        ))}
+        {missed.map((x) => (
+          <li key={`${x.nodeId}:${x.featureId}:${x.kind}`}>
+            <button type="button" className="text-left hover:underline" onClick={() => select({ kind: 'node', ids: [x.nodeId] })}>
+              {x.kind === 'rps' ? (
+                <>
+                  <b className="font-medium">{model.nodes[x.nodeId]?.name}</b> gets {fmtRps(x.actual)}; its features promise at most {fmtRps(x.limit)}.
+                </>
+              ) : (
+                <>
+                  <b className="font-medium">{model.nodes[x.nodeId]?.name}</b> › {model.nodes[x.nodeId]?.features.find((f) => f.id === x.featureId)?.name} promises {waitText(x.limit)} ({x.kind}) and takes {waitText(x.actual)}.
+                </>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

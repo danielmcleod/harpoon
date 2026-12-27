@@ -9,7 +9,7 @@ import { KEYS, useShortcut } from '../lib/keys.ts'
 import { setUi, useStore } from '../state/store.ts'
 import { AiNote } from '../ai/AiNote.tsx'
 
-export const HELP_TOPICS = ['start', 'diagram', 'views', 'ai', 'rules', 'saving', 'keys'] as const
+export const HELP_TOPICS = ['start', 'diagram', 'views', 'ai', 'rules', 'checks', 'saving', 'keys'] as const
 export type HelpTopic = (typeof HELP_TOPICS)[number]
 
 const TITLE: Record<HelpTopic, string> = {
@@ -18,6 +18,7 @@ const TITLE: Record<HelpTopic, string> = {
   views: 'Tables, roadmap, decisions, notes',
   ai: 'AI assistant',
   rules: 'Rules and problems',
+  checks: 'Code checks, speed, cost, threats',
   saving: 'Saving and sharing',
   keys: 'Keyboard shortcuts',
 }
@@ -49,7 +50,7 @@ export function HelpDialog(): React.JSX.Element | null {
           </div>
           <div className="flex min-h-0 flex-1">
             <nav aria-label="Help topics" className="flex w-48 shrink-0 flex-col gap-0.5 border-r p-2">
-              {HELP_TOPICS.filter((t) => t !== 'ai' || !isViewer()).map((t) => (
+              {HELP_TOPICS.filter((t) => (t !== 'ai' && t !== 'checks') || !isViewer()).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -212,6 +213,24 @@ function Page({ topic }: { topic: HelpTopic }): React.JSX.Element {
           ]}
         />
       )
+    case 'checks':
+      return (
+        <>
+          <P>These work without AI, from your files, git and the diagram itself. With nothing selected, the panel on the right has them all.</P>
+          <List
+            items={[
+              <><B>Branch impact</B> reads what the commits on your branch changed and shows the parts of the diagram they touch, what depends on those, the teams to involve, regulated data, flows and decisions. Copy it into the pull request.</>,
+              <><B>Links to code</B> finds evidence that went stale: files that moved or are gone, lines that shifted. What is found again is updated in one step.</>,
+              <><B>Scan files</B> reads docker-compose, Kubernetes, Terraform, OpenAPI and AsyncAPI files and adds what the diagram does not have: parts, connections and endpoints.</>,
+              <><B>Real traffic</B> compares traces (OpenTelemetry JSON, Jaeger, Zipkin) with the diagram: calls nobody drew, connectors nothing used, and measured numbers for the simulator.</>,
+              <><B>Answer within</B> on a flow sets how long its caller may wait. Harpoon adds up the parts it waits for, says whether that fits, and how much slower one part may get first. The simulator shows it live, with the limits your features promise. Modelled, not measured, unless you loaded real traffic.</>,
+              <><B>Cost</B> in the inspector is what a part costs a month. Comparisons show what each option adds, the roadmap what the bill is after each phase. Harpoon looks up no prices, and says how many parts have no figure.</>,
+              <><B>Threats</B> lists weak spots by STRIDE category. Fix the diagram and one goes away, or decide on it: mitigated, planned or accepted, with the reason.</>,
+              <>The same checks run in a pipeline: see <code>docs/ci.md</code> in Harpoon&apos;s repository for the command line and the GitHub action.</>,
+            ]}
+          />
+        </>
+      )
     case 'saving':
       return (
         <List
@@ -219,7 +238,7 @@ function Page({ topic }: { topic: HelpTopic }): React.JSX.Element {
             <>Changes save as you go; <Kbd combo={KEYS.save} /> saves now. Undo and redo cover every change, AI ones included.</>,
             <>A design is a folder of plain JSON and Markdown files. Inside a git repo you can commit it with the code, but git is optional.</>,
             <>The project menu can save the design as a single file, or a copy to another folder or repo.</>,
-            <><B>Share</B> exports pictures, Markdown docs, diagram code (Mermaid, PlantUML, draw.io) and a read-only HTML viewer that opens in any browser.</>,
+            <><B>Share</B> exports pictures, Markdown docs, diagram code (Mermaid, PlantUML, draw.io) and a read-only HTML viewer that opens in any browser. Working notes, costs and the threat review stay out unless you tick them.</>,
             <>Publishing to Notion is set up in Project settings → Notion.</>,
           ]}
         />

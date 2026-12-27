@@ -108,6 +108,18 @@ function General({ readOnly }: { readOnly: boolean }): React.JSX.Element {
         <span className="text-muted-foreground">Description</span>
         <TextArea value={m.description} rows={4} readOnly={readOnly} placeholder="What this system is and who it serves." onChange={(v) => edit([{ op: 'updateMeta', patch: { description: v } }], { coalesceKey: 'meta:description' })} />
       </label>
+      <label className="flex flex-col gap-1 text-xs">
+        <span className="text-muted-foreground">Currency for costs (three letters, for example USD or EUR)</span>
+        <TextInput
+          value={m.currency}
+          readOnly={readOnly}
+          className="w-24 uppercase"
+          onChange={(v) => {
+            const currency = v.trim().toUpperCase()
+            if (/^[A-Z]{3}$/.test(currency)) edit([{ op: 'updateMeta', patch: { currency } }], { coalesceKey: 'meta:currency', label: 'currency' })
+          }}
+        />
+      </label>
       <div className="text-xs">
         <div className="text-muted-foreground">Saved in</div>
         <div className="mt-0.5 font-mono text-[11px] selectable">{root}</div>

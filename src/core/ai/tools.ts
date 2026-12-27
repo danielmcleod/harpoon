@@ -43,6 +43,7 @@ import { entryNodes, reach, trafficBreaks } from '../../shared/sim/paths.ts'
 import { Simulator } from '../../shared/sim/engine.ts'
 import type { Frame } from '../../shared/sim/engine.ts'
 import { failureText } from '../../shared/sim/explain.ts'
+import { flowTargets } from '../../shared/sim/targets.ts'
 import { resilienceFindings } from '../../shared/model/resilience.ts'
 import { redactText } from '../../shared/redact.ts'
 import type { Draft } from './draft.ts'
@@ -176,6 +177,15 @@ const SimIn = z
     entryRps: z.number().min(0).nullable().optional().describe('Load it generates as an entry point (clients, schedulers)'),
   })
   .describe('Simulation settings (null: the default for its kind)')
+
+/** What a part costs to run. */
+const CostIn = z
+  .object({
+    monthly: z.number().min(0).max(1e12).describe("Per month, in the project's currency (get_vocabulary), all instances together"),
+    note: z.string().min(1).max(500).describe('What the figure is based on, e.g. "db.r6g.large Multi-AZ, on-demand list price; estimate"'),
+  })
+  .nullable()
+  .describe('Running cost. Only when the user, a bill or infrastructure sizes give a basis for it; say in the note that an estimate is one')
 
 /** Merge stated simulation settings onto what the node has. */
 function simOf(cur: HxNode['sim'], a: z.infer<typeof SimIn> | undefined): HxNode['sim'] | undefined {
@@ -489,6 +499,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
           protocols: PROTOCOLS,
           sensitivities: SENSITIVITIES,
           dataClasses: dataClassCatalog(d.model.meta).map((c) => ({ id: c.id, label: c.label, regime: c.regime })),
+          currency: d.model.meta.currency,
           teams: d.model.meta.teams.map((t) => ({ id: t.id, name: t.name })),
           phases: phasesInOrder(d.model.meta).map((p) => ({ id: p.id, name: p.name, target: p.target })),
         }),
@@ -533,6 +544,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
         confidence: z.number().min(0).max(1).optional(),
         resilience: ResilienceIn.optional(),
         sim: SimIn.optional(),
+        cost: CostIn.optional(),
       },
       annotations: draftWrite
     },
@@ -571,6 +583,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
           provenance: prov(),
           resilience: resilienceOf(null, a.resilience) ?? null,
           sim: simOf(null, a.sim) ?? null,
+          cost: a.cost ?? null,
         })
         stage([...gov.ops, { op: 'addNode', node, at }])
         if (!placed) d.markUnplaced(id)
@@ -607,6 +620,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
         confidence: z.number().min(0).max(1).nullable().optional(),
         resilience: ResilienceIn.optional(),
         sim: SimIn.optional(),
+        cost: CostIn.optional(),
       },
       annotations: draftWrite
     },
@@ -639,6 +653,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
         set('confidence', a.confidence)
         set('resilience', resilienceOf(cur.resilience, a.resilience))
         set('sim', simOf(cur.sim, a.sim))
+        set('cost', a.cost)
         const gov = governance(a)
         for (const [k, v] of Object.entries(gov.fields)) set(k, v)
         if (Object.keys(patch).length === 0) return ok({ id, unchanged: true })
@@ -917,6 +932,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
         name: z.string().min(1),
         id: z.string().optional(),
         description: z.string().optional(),
+        targetMs: z.number().positive().max(3_600_000).nullable().optional().describe('The longest its caller should wait for an answer, in ms (null: no target); only when the user, an SLO or the code states one'),
         steps: z.array(z.object({ connectorId: z.string(), direction: z.enum(['A', 'B']).optional(), note: z.string().optional() })),
       },
       annotations: draftWrite
@@ -927,10 +943,10 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
         const steps = a.steps.map((s) => ({ connectorId: d.connectorRef(s.connectorId), direction: s.direction ?? 'A', note: s.note ?? null }))
         const id = a.id ?? a.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
         if (own(m.flows, id) !== undefined) {
-          stage([{ op: 'updateFlow', id, patch: { name: a.name, steps, ...(a.description !== undefined ? { description: a.description } : {}) } }])
+          stage([{ op: 'updateFlow', id, patch: { name: a.name, steps, ...(a.description !== undefined ? { description: a.description } : {}), ...(a.targetMs !== undefined ? { targetMs: a.targetMs } : {}) } }])
           return ok({ id, updated: true })
         }
-        stage([{ op: 'addFlow', flow: FlowZ.parse({ id, name: a.name, description: a.description ?? '', steps }) }])
+        stage([{ op: 'addFlow', flow: FlowZ.parse({ id, name: a.name, description: a.description ?? '', steps, targetMs: a.targetMs ?? null }) }])
         return ok({ id })
       }),
   )
@@ -1055,7 +1071,7 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
     'simulate',
     {
       description:
-        "Run the traffic simulator on the draft: load from the entry points through every node's capacity and each connector's policies, with the faults you give. Returns throughput, errors and latency, and what is strained or failing: the root causes (down, overloaded, an injected fault, a cut link) and the knock-on failures they cause. Use it to reproduce a failing scenario and check that your changes fix it. Modelled, not measured.",
+        "Run the traffic simulator on the draft: load from the entry points through every node's capacity and each connector's policies, with the faults you give. Returns throughput, errors and latency, how long each flow with a latency target takes against it, and what is strained or failing: the root causes (down, overloaded, an injected fault, a cut link) and the knock-on failures they cause. Use it to reproduce a failing scenario and check that your changes fix it. Modelled, not measured.",
       inputSchema: {
         multiplier: z.number().min(0).max(1000).optional().describe('Traffic multiplier (default 1)'),
         profile: z.enum(['constant', 'ramp', 'spike', 'diurnal']).optional(),
@@ -1077,7 +1093,17 @@ export function registerTools(rawServer: McpServer, ctx: ToolContext): void {
         const ticks = Math.round((a.seconds ?? 30) * 4)
         let f: Frame | null = null
         for (let i = 0; i < ticks; i++) f = sim.step(sc)
-        return ok({ report: f === null ? 'Nothing ran.' : failureText(d.model, f) })
+        if (f === null) return ok({ report: 'Nothing ran.' })
+        const name = (id: string): string => own(d.model.nodes, id)?.name ?? id
+        const targets = flowTargets(d.model, f).map((l) => ({
+          flow: own(d.model.flows, l.flowId)?.name ?? l.flowId,
+          takesMs: Math.round(l.totalMs),
+          targetMs: l.targetMs,
+          over: l.over,
+          waitsFor: l.hops.map((h) => `${name(h.nodeId)} ${Math.round(h.ms)} ms`),
+          ...(l.tightest !== null ? { missedWhen: `${name(l.tightest.nodeId)} gets more than ${l.tightest.factor.toFixed(1)}x slower` } : {}),
+        }))
+        return ok({ report: failureText(d.model, f), ...(targets.length > 0 ? { flowTargets: targets } : {}) })
       }),
   )
 
