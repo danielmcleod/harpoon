@@ -7,6 +7,9 @@ import type { Op } from '../../shared/model/ops.ts'
 import type { DecisionRecord, Proposal } from '../../shared/ipc.ts'
 import { decisionLogMarkdown } from '../../shared/export/adr.ts'
 import { KIND_INFO } from '../../shared/model/kinds.ts'
+import { costAsOf, costToday, formatMoney, plannedCost } from '../../shared/model/cost.ts'
+import { threatsOf } from '../../shared/model/threats.ts'
+import { flowLatency, steadyFrame } from '../../shared/sim/targets.ts'
 import { connectorDataClasses, dataClassLabel, dataScope, effectiveTeam, phasesInOrder } from '../../shared/model/governance.ts'
 import { mermaidFlowchart, mermaidSequences } from './formats.ts'
 
@@ -30,6 +33,7 @@ function nodeSection(m: Model, n: HxNode, depth: number): string[] {
     n.sensitivity !== null ? `Sensitivity: ${n.sensitivity}` : null,
     n.dataClasses.length > 0 ? `Data: ${n.dataClasses.map((d) => dataClassLabel(m.meta, d)).join(', ')}` : null,
     phase !== null ? `Phase: ${phase}` : null,
+    n.cost !== null ? `Cost: ${formatMoney(n.cost.monthly, m.meta.currency)} a month${n.cost.note !== null ? ` (${n.cost.note})` : ''}` : null,
   ].filter((x) => x !== null)
   if (facts.length > 0) out.push(facts.join(' · '), '')
   if (n.description.trim() !== '') out.push(n.description.trim(), '')
@@ -58,7 +62,8 @@ function nodeSection(m: Model, n: HxNode, depth: number): string[] {
   return out
 }
 
-export function architectureMarkdown(m: Model, decisions: readonly DecisionRecord[] = []): string {
+/** `threats`: include the threat review (it lists open weaknesses, so shared exports leave it out). */
+export function architectureMarkdown(m: Model, decisions: readonly DecisionRecord[] = [], o: { threats?: boolean } = {}): string {
   const out: string[] = [`# ${m.meta.name}`, '']
   if (m.meta.description.trim() !== '') out.push(m.meta.description.trim(), '')
   const nodes = Object.values(m.nodes)
@@ -73,7 +78,7 @@ export function architectureMarkdown(m: Model, decisions: readonly DecisionRecor
     out.push(`| ${cell(name(c.source))} | ${cell(name(c.target))} | ${cell(c.channelA.protocol)} | ${cell(c.channelB?.protocol ?? '')} | ${cell(c.channelA.auth ?? '')} | ${c.sync}${c.status !== 'existing' ? ` (${c.status})` : ''} |`)
   }
   out.push('')
-  out.push(...governanceSections(m))
+  out.push(...governanceSections(m), ...targetSection(m), ...(o.threats === true ? threatSection(m) : []))
   const log = decisionLogMarkdown(decisions)
   if (log !== '') out.push(log)
   if (Object.keys(m.boundaries).length > 0) {
@@ -92,7 +97,37 @@ export function architectureMarkdown(m: Model, decisions: readonly DecisionRecor
   return `${out.join('\n')}\n`
 }
 
-/** Ownership, data in scope and the roadmap, when the project records them. */
+function targetSection(m: Model): string[] {
+  const flows = Object.values(m.flows).filter((f) => f.targetMs !== null && f.steps.length > 0)
+  if (flows.length === 0) return []
+  const frame = steadyFrame(m)
+  const rows = flows.map((f) => {
+    const l = flowLatency(m, f, frame)
+    return `| ${cell(f.name)} | ${f.targetMs ?? ''} ms | ${Math.round(l.totalMs)} ms${l.over ? ' (over)' : ''} |`
+  })
+  return ['## Latency targets', '', '| Flow | Target | Modelled |', '|---|---|---|', ...rows, '', 'Modelled at normal load by the traffic simulator, not measured.', '']
+}
+
+function threatSection(m: Model): string[] {
+  const threats = threatsOf(m)
+  if (threats.length === 0) return []
+  const rows = threats.map((t) => `| ${t.severity} | ${t.stride} | ${cell(t.message)} | ${t.decision === null ? 'open' : cell(`${t.decision.status}${t.decision.note !== '' ? `: ${t.decision.note}` : ''}`)} |`)
+  return ['## Threat review', '', '| Severity | Category | Weak spot | Decision |', '|---|---|---|---|', ...rows, '']
+}
+
+/** What it costs a month today and after each phase, when parts have a figure. */
+function costSection(m: Model): string[] {
+  const all = plannedCost(m)
+  if (all.known === 0) return []
+  const money = (v: number): string => formatMoney(v, m.meta.currency)
+  const phases = phasesInOrder(m.meta).flatMap((p) => {
+    const c = costAsOf(m, p.id)
+    return c === null ? [] : [`- After ${p.name}: ${money(c.monthly)}`]
+  })
+  return ['## Cost', '', `- Today: ${money(costToday(m).monthly)} a month`, ...phases, ...(all.unknown.length > 0 ? ['', `${all.unknown.length} component${all.unknown.length === 1 ? ' has' : 's have'} no figure, so the real total is higher.`] : []), '']
+}
+
+/** Ownership, data in scope, cost and the roadmap, when the project records them. */
 export function governanceSections(m: Model): string[] {
   const out: string[] = []
   const nodes = Object.values(m.nodes)
@@ -126,6 +161,7 @@ export function governanceSections(m: Model): string[] {
       out.push('')
     }
   }
+  out.push(...costSection(m))
   const phases = phasesInOrder(m.meta)
   if (phases.length > 0) {
     out.push('## Roadmap', '')
@@ -157,8 +193,8 @@ function patchText(m: Model, patch: object, nm: (id: string) => string): string 
     return `\`${JSON.stringify(v)}\``
   }
   const parts = Object.entries(patch)
-    // Working notes and where the change came from are not work to do.
-    .filter(([k]) => k !== 'provenance' && k !== 'notes')
+    // Working notes, costs and where the change came from are not work to do.
+    .filter(([k]) => k !== 'provenance' && k !== 'notes' && k !== 'cost')
     .map(([k, v]) => {
       if (v === null || v === '' || (Array.isArray(v) && v.length === 0)) return `clear ${k}`
       if (k === 'features' && Array.isArray(v)) return `features should be ${v.map((f: { name: string; protocol?: string | null; endpoint?: string | null }) => `${f.name}${f.endpoint ? ` (${[f.protocol, f.endpoint].filter(Boolean).join(' ')})` : ''}`).join(', ')}`

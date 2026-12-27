@@ -3,6 +3,10 @@
 import type { Rule } from './model/rules.ts'
 import type { Op } from './model/ops.ts'
 import type { Model } from './model/schema.ts'
+import type { ChangeImpact } from './model/change-impact.ts'
+import type { ChangeSummary } from './model/diff.ts'
+import type { EvidenceReport } from './model/evidence.ts'
+import type { TrafficReport } from './model/traffic.ts'
 import type { SceneDetail } from './geometry/scene.ts'
 import type { Approvals } from './run.ts'
 
@@ -722,6 +726,26 @@ export interface ApplyRequest {
   txId?: string
 }
 
+/** What a branch's commits touch on the diagram, and what they change in the design itself. */
+export interface BranchImpact {
+  base: string
+  baseSha: string
+  headSha: string
+  impact: ChangeImpact
+  design: ChangeSummary | null
+  /** The same as Markdown, to paste into a pull request. */
+  markdown: string
+}
+
+export interface ScanResult {
+  ops: Op[]
+  added: number
+  links: number
+  features: number
+  /** One line per file that said something. */
+  notes: string[]
+}
+
 // ---- commands ---------------------------------------------------------------------------
 
 /** Every command, with request and response types. A missing handler or schema is a compile error. */
@@ -766,6 +790,17 @@ export interface Commands {
   'repo.setLocalPath': { req: { repoId: string; path: string | null }; res: ResolvedRepo[] }
   /** Git repos at or below a folder. */
   'repo.scan': { req: { dir: string }; res: DiscoveredRepo[] }
+  // code checks (no AI): the diagram against the code, git and real traffic
+  /** Branches to compare with, and the likely one. `repo`: a linked repository (null: the project folder). */
+  'checks.bases': { req: { repo: string | null }; res: { refs: string[]; suggested: string | null } }
+  /** What the commits since `base` touch on the diagram. */
+  'checks.impact': { req: { repo: string | null; base: string | null }; res: BranchImpact }
+  /** Links to code that no longer hold. */
+  'checks.evidence': { req: void; res: EvidenceReport }
+  /** What infrastructure and API files describe that the diagram does not have, as edits to review. */
+  'checks.scan': { req: { repo: string | null }; res: ScanResult }
+  /** Sum up a trace file (OpenTelemetry, Jaeger or Zipkin JSON). */
+  'checks.traffic': { req: { path: string }; res: TrafficReport }
   // AI
   'ai.providers': { req: { force?: boolean }; res: ProviderView[] }
   'mcp.external.get': { req: void; res: ExternalMcpView }
@@ -877,6 +912,11 @@ export const COMMAND_AREA = {
   'repo.resolve': 'project',
   'repo.setLocalPath': 'project',
   'repo.scan': 'project',
+  'checks.bases': 'project',
+  'checks.impact': 'project',
+  'checks.evidence': 'project',
+  'checks.scan': 'project',
+  'checks.traffic': 'project',
   'ai.providers': 'ai',
   'mcp.external.get': 'ai',
   'mcp.external.set': 'ai',

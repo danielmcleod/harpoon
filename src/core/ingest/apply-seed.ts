@@ -3,27 +3,47 @@
 import { coordKey } from '../../shared/geometry/hex.ts'
 import { slugify, uniqueId } from '../../shared/model/ids.ts'
 import type { Op } from '../../shared/model/ops.ts'
-import { BoundaryZ, ChannelZ, ConnectorZ, NodeZ } from '../../shared/model/schema.ts'
-import type { HexCoord } from '../../shared/model/schema.ts'
+import { BoundaryZ, ChannelZ, ConnectorZ, FeatureZ, NodeZ } from '../../shared/model/schema.ts'
+import type { Feature, HexCoord, HxNode, NodeKind, ProvenanceSource } from '../../shared/model/schema.ts'
 import type { Draft } from '../ai/draft.ts'
-import type { Seed } from './seed.ts'
+import type { Seed, SeedFeature } from './seed.ts'
 
 /** Columns by longest dependency path (sources left), rows centred: cells for a top-level layered layout. */
 export function layeredCells(ids: readonly string[], edges: readonly { from: string; to: string }[]): Map<string, HexCoord> {
   const rank = new Map<string, number>(ids.map((id) => [id, 0]))
-  // Longest-path ranking, bounded so cycles cannot loop forever.
-  for (let pass = 0; pass < ids.length; pass++) {
-    let changed = false
-    for (const e of edges) {
-      const a = rank.get(e.from)
-      const b = rank.get(e.to)
-      if (a === undefined || b === undefined || e.from === e.to) continue
-      if (b < a + 1 && a + 1 < ids.length) {
-        rank.set(e.to, a + 1)
-        changed = true
+  // Without the links that lead back (a service that sends to a queue and reads from it): they would push each other
+  // ever further to the right.
+  const next = new Map<string, { from: string; to: string }[]>(ids.map((id) => [id, []]))
+  for (const e of edges) if (rank.has(e.to) && e.from !== e.to) next.get(e.from)?.push(e)
+  const forward: { from: string; to: string }[] = []
+  const state = new Map<string, 'open' | 'done'>()
+  for (const root of ids) {
+    if (state.has(root)) continue
+    const stack = [{ id: root, i: 0 }]
+    state.set(root, 'open')
+    for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
+      const e = next.get(top.id)?.[top.i++]
+      if (e === undefined) {
+        state.set(top.id, 'done')
+        stack.pop()
+      } else if (state.get(e.to) !== 'open') {
+        forward.push(e)
+        if (!state.has(e.to)) {
+          state.set(e.to, 'open')
+          stack.push({ id: e.to, i: 0 })
+        }
       }
     }
-    if (!changed) break
+  }
+  // Longest path: settles after as many passes as the longest chain.
+  for (let pass = 0, changed = true; changed && pass < ids.length; pass++) {
+    changed = false
+    for (const e of forward) {
+      const a = (rank.get(e.from) ?? 0) + 1
+      if (a <= (rank.get(e.to) ?? 0)) continue
+      rank.set(e.to, a)
+      changed = true
+    }
   }
   const cols = new Map<number, string[]>()
   for (const id of ids) {
@@ -43,23 +63,73 @@ export function layeredCells(ids: readonly string[], edges: readonly { from: str
   return out
 }
 
-export function applySeed(draft: Draft, seed: Seed, runId: string, repoId: string | null = null): { added: number; links: number } {
-  if (seed.nodes.length === 0) return { added: 0, links: 0 }
+/** `GET /orders/{id}` and `get /orders/:orderId/` are one endpoint. */
+const endpointKey = (e: string): string => e.toLowerCase().replace(/\{[^}]*\}|(?<=\/):[\w-]+/g, '{}').replace(/\/+$/, '').trim()
+
+/** Broad sorts of part: one is never another under the same name (the queue `orders` is not the service `orders`). */
+const SORTS: Partial<Record<NodeKind, string>> = { queue: 'broker', stream: 'broker', database: 'store', cache: 'store', storage: 'store', search: 'store', warehouse: 'store', gateway: 'edge', network: 'edge', cdn: 'edge', scheduler: 'scheduler' }
+const sortOf = (k: NodeKind): string => SORTS[k] ?? 'code'
+const holdsData = (k: NodeKind): boolean => sortOf(k) === 'store' || sortOf(k) === 'broker'
+
+/** The endpoints a node does not have yet. */
+function newFeatures(have: readonly Feature[], found: readonly SeedFeature[], repoId: string | null): Feature[] {
+  const known = new Set(have.flatMap((f) => (f.endpoint === null ? [] : [endpointKey(f.endpoint)])))
+  const ids = new Set(have.map((f) => f.id))
+  const out: Feature[] = []
+  for (const f of found) {
+    if (known.has(endpointKey(f.endpoint)) || have.length + out.length >= 500) continue
+    known.add(endpointKey(f.endpoint))
+    const id = uniqueId(f.name, (x) => ids.has(x))
+    ids.add(id)
+    out.push(FeatureZ.parse({ id, name: f.name, category: f.category, protocol: f.protocol, endpoint: f.endpoint, description: f.description, status: f.deprecated ? 'deprecated' : 'existing', codeRef: { repo: repoId, path: f.path, lines: f.line === null ? null : [f.line, f.line], snippet: null } }))
+  }
+  return out
+}
+
+/** `source`: who gets the credit, an AI import that goes on from here or the scan on its own. */
+export function applySeed(draft: Draft, seed: Seed, runId: string | null, repoId: string | null = null, source: ProvenanceSource = 'ai-import'): { added: number; links: number; features: number } {
+  if (seed.nodes.length === 0) return { added: 0, links: 0, features: 0 }
   const m = draft.model
-  const prov = { source: 'ai-import' as const, runId, at: Date.now() }
+  const prov = { source, runId, at: Date.now() }
   const idOf = new Map<string, string>()
   const fresh: string[] = []
   // Ids given out here are not in the draft yet: `order_service` and `order-service` both read `order-service`.
   const given = new Set<string>()
-  for (const n of seed.nodes) {
-    const existing = Object.values(m.nodes).find((x) => x.parentId === null && (x.name.toLowerCase() === n.name.toLowerCase() || x.id === slugify(n.name)))
-    if (existing !== undefined) idOf.set(n.key, existing.id)
-    else {
-      const id = uniqueId(n.name, (x) => given.has(x) || Object.hasOwn(m.nodes, x))
-      given.add(id)
-      idOf.set(n.key, id)
-      fresh.push(n.key)
+  const nodes = Object.values(m.nodes)
+  const claimed = new Set<string>()
+  type Found = Seed['nodes'][number]
+  const named = (n: Found, fits: (k: NodeKind) => boolean): HxNode | undefined => {
+    const slug = slugify(n.name)
+    const hits = nodes.filter((x) => !claimed.has(x.id) && fits(x.kind) && (x.name.toLowerCase() === n.name.toLowerCase() || (slug !== 'item' && x.id === slug)))
+    return hits.find((x) => x.parentId === null) ?? (hits.length === 1 ? hits[0] : undefined)
+  }
+  // Where a scan found it before: a part renamed or moved inside another on the diagram is still that part.
+  const evidenced = (n: Found): HxNode | undefined => {
+    const at = n.evidence.filter((e) => e.line !== null)
+    const hits = nodes.filter((x) => !claimed.has(x.id) && x.kind === n.kind && x.evidence.some((e) => e.repo === repoId && at.some((s) => s.path === e.path && s.line === e.lines?.[0])))
+    return hits.length === 1 ? hits[0] : undefined
+  }
+  // The surest matches first, each part of the diagram taken once: a line may since have become another part's.
+  const ways: ((n: Found) => HxNode | undefined)[] = [
+    (n) => named(n, (k) => k === n.kind),
+    (n) => named(n, (k) => sortOf(k) === sortOf(n.kind)),
+    evidenced,
+    // Compose, Kubernetes and manifests only suggest a kind; Terraform states it.
+    (n) => (n.key.startsWith('tf:') ? undefined : named(n, (k) => holdsData(k) === holdsData(n.kind))),
+  ]
+  for (const way of ways)
+    for (const n of seed.nodes) {
+      const hit = idOf.has(n.key) ? undefined : way(n)
+      if (hit === undefined) continue
+      claimed.add(hit.id)
+      idOf.set(n.key, hit.id)
     }
+  for (const n of seed.nodes) {
+    if (idOf.has(n.key)) continue
+    const id = uniqueId(n.name, (x) => given.has(x) || Object.hasOwn(m.nodes, x))
+    given.add(id)
+    idOf.set(n.key, id)
+    fresh.push(n.key)
   }
 
   // Lay out new nodes as their own block to the right of whatever is already on the canvas.
@@ -69,6 +139,15 @@ export function applySeed(draft: Draft, seed: Seed, runId: string, repoId: strin
   const taken = new Set(existingCells.map(coordKey))
 
   const ops: Op[] = []
+  let features = 0
+  for (const n of seed.nodes) {
+    const cur = fresh.includes(n.key) ? undefined : m.nodes[idOf.get(n.key) ?? '']
+    if (cur === undefined || cur.lockedFields.includes('features')) continue
+    const more = newFeatures(cur.features, n.features ?? [], repoId)
+    if (more.length === 0) continue
+    features += more.length
+    ops.push({ op: 'updateNode', id: cur.id, patch: { features: [...cur.features, ...more] } })
+  }
   for (const key of fresh) {
     const n = seed.nodes.find((x) => x.key === key)
     const id = idOf.get(key)
@@ -77,6 +156,8 @@ export function applySeed(draft: Draft, seed: Seed, runId: string, repoId: strin
     at = { q: at.q + qShift, r: at.r - Math.floor(qShift / 2) }
     while (taken.has(coordKey(at))) at = { q: at.q, r: at.r + 1 }
     taken.add(coordKey(at))
+    const own = newFeatures([], n.features ?? [], repoId)
+    features += own.length
     ops.push({
       op: 'addNode',
       node: NodeZ.parse({
@@ -86,6 +167,8 @@ export function applySeed(draft: Draft, seed: Seed, runId: string, repoId: strin
         boundary: n.external ? 'external' : 'internal',
         techStack: n.techStack,
         vendor: n.vendor,
+        provider: n.provider ?? null,
+        features: own,
         description: n.description,
         evidence: n.evidence.map((e) => ({ repo: repoId, path: e.path, lines: e.line === null ? null : [e.line, e.line], snippet: null })),
         confidence: 0.9,
@@ -142,5 +225,5 @@ export function applySeed(draft: Draft, seed: Seed, runId: string, repoId: strin
   }
 
   draft.apply(ops)
-  return { added: fresh.length, links }
+  return { added: fresh.length, links, features }
 }

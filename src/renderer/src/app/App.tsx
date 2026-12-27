@@ -8,6 +8,7 @@ import { isViewer } from '../lib/viewer.ts'
 import { CommandPalette } from './CommandPalette.tsx'
 import { useStore } from '../state/store.ts'
 import { HelpDialog } from '../help/HelpDialog.tsx'
+import { ChecksDialog } from '../checks/ChecksDialog.tsx'
 import { ImplementDialog } from '../ai/ImplementDialog.tsx'
 import { Toasts } from './Toasts.tsx'
 import { Welcome } from './Welcome.tsx'
@@ -31,6 +32,7 @@ export function App(): React.JSX.Element {
       </div>
       {ready && <HelpDialog />}
       {ready && hasProject && <CommandPalette />}
+      {ready && hasProject && <ChecksDialog />}
       {ready && <ImplementDialog />}
       <Toasts />
     </Tooltip.Provider>

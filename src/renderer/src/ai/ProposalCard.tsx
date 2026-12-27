@@ -17,7 +17,7 @@ import { planImplementation } from '../records/decide.ts'
 
 type Kind = 'add' | 'change' | 'remove'
 
-function describeOp(o: Op, m: Model, all: readonly Op[]): { kind: Kind; text: string } | null {
+export function describeOp(o: Op, m: Model, all: readonly Op[]): { kind: Kind; text: string } | null {
   const added = new Map<string, string>()
   for (const x of all) if (x.op === 'addNode') added.set(x.node.id, x.node.name)
   const nm = (id: string): string => m.nodes[id]?.name ?? added.get(id) ?? id

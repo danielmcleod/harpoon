@@ -36,7 +36,7 @@ export function renderExport(full: Model, format: ExportFormat, view: ExportView
     case 'svg':
       return { filename: `${base}.svg`, content: renderSvg(m, view), mime: 'image/svg+xml' }
     case 'markdown':
-      return { filename: 'ARCHITECTURE.md', content: architectureMarkdown(m, decisions), mime: 'text/markdown' }
+      return { filename: 'ARCHITECTURE.md', content: architectureMarkdown(m, decisions, { threats: view.includeNotes === true }), mime: 'text/markdown' }
     case 'brief':
       if (proposal === undefined) throw new HarpoonError('VALIDATION', 'An implementation brief needs a proposal.')
       return { filename: `brief-${slugify(proposal.title)}.md`, content: implementationBrief(m, proposal), mime: 'text/markdown' }

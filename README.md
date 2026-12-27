@@ -18,6 +18,13 @@ Code and Codex built in.
   MCP connection back into the app. The agent stages changes in a draft you watch appear on the canvas, then review in
   Diff & Merge (accept, accept as planned, partial accept, or discard). Import a repository, document from code, ask
   questions, check drift, and turn a plan into an implementation brief.
+- **Keep it true**: without AI, see what a branch touches (parts, teams, regulated data, decisions), find links to code
+  that went stale, scan Terraform, OpenAPI, AsyncAPI, compose and Kubernetes files for what is missing, and compare the
+  diagram with real traffic from OpenTelemetry, Jaeger or Zipkin traces.
+- **Check pull requests**: the same checks and your rules on the command line and as a GitHub action, failing only on
+  what the branch adds. See [Checking the architecture in CI](docs/ci.md).
+- **Speed, cost and threats**: a latency target per flow with the part that would break it first, a monthly cost per
+  part that totals up in comparisons and roadmap phases, and a STRIDE threat review with a decision on each weak spot.
 - **Simulate traffic**: particles along the harpoons, capacity and latency per service, retries, timeouts, circuit
   breakers, broker backlogs and injected faults (crash, slow-down, partition, rate limit, error burst), with charts
   and flow tracing. Modelled, not measured.
@@ -71,6 +78,13 @@ pnpm e2e                 # build + one Electron smoke test
 pnpm package:dir         # unpacked app in dist/
 ```
 
+The command line runs straight from the source (`pnpm cli --help`):
+
+```bash
+pnpm cli check path/to/project --base origin/main     # what is wrong, and what this branch adds to it
+pnpm cli impact path/to/project --base origin/main    # what this branch touches
+```
+
 The renderer also runs alone in a browser with an in-memory sample project:
 `npx vite --config vite.renderer.config.ts`.
 
@@ -83,8 +97,9 @@ Live AI checks (real CLIs, real tokens): `node scripts/ai-smoke.ts claude claude
 |---|---|
 | `src/shared/model` | The domain model (zod), ops + undo, diffs, queries, lint, the sample |
 | `src/shared/geometry` | Hex grid, harpoon geometry, the scene (expansion, focus, lifting, boundaries), the 3D levels layout |
-| `src/shared/sim` | The traffic simulator engine |
+| `src/shared/sim` | The traffic simulator engine, latency targets |
 | `src/core` | Electron-free core: projects on disk, AI runner + MCP host + tools, ingest, exports |
+| `src/core/checks`, `src/cli` | The architecture check, branch impact and stale links; the command line (`action.yml` is the GitHub action) |
 | `src/core/adapters`, `src/core/proc` | Claude Code / Codex CLI adapters, with Harpoon's `design` route |
 | `src/main`, `src/preload` | Hardened Electron shell: `app://` renderer, CSP, typed IPC |
 | `src/renderer` | React UI: canvas, panels, AI panel, simulator, presentation; `viewer-main.tsx` is the HTML viewer |

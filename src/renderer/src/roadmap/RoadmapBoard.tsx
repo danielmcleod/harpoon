@@ -5,6 +5,7 @@ import { adrNumber } from '@shared/export/adr.ts'
 import { openRecord } from '../records/decide.ts'
 import { useRecords } from '../records/recordsStore.ts'
 import { useMemo, useState } from 'react'
+import { costAsOf, costToday, formatMoney } from '@shared/model/cost.ts'
 import { phasesInOrder } from '@shared/model/governance.ts'
 import type { Op } from '@shared/model/ops.ts'
 import { ancestorsOf } from '@shared/model/queries.ts'
@@ -44,6 +45,19 @@ export function RoadmapBoard(): React.JSX.Element {
   const phases = phasesInOrder(model.meta)
   const rows = useMemo(() => changeRows(model), [model])
   const decisions = useRecords((s) => s.decisions)
+  // What a month costs once each phase has landed, and what that phase changes (none without any figures).
+  const costs = useMemo(() => {
+    const out = new Map<string, { monthly: number; delta: number; unknown: number }>()
+    if (!Object.values(model.nodes).some((n) => n.cost !== null)) return out
+    let before = costToday(model).monthly
+    for (const p of phasesInOrder(model.meta)) {
+      const c = costAsOf(model, p.id)
+      if (c === null) continue
+      out.set(p.id, { monthly: c.monthly, delta: c.monthly - before, unknown: c.unknown.length })
+      before = c.monthly
+    }
+    return out
+  }, [model])
   const [over, setOver] = useState<string | null>(null)
 
   const columns: { id: string | null; name: string; sub: string }[] = [
@@ -51,6 +65,17 @@ export function RoadmapBoard(): React.JSX.Element {
     ...phases.map((p) => ({ id: p.id, name: p.name, sub: [p.target !== null ? `target ${p.target}` : null, p.status === 'not-started' ? 'not started' : p.status].filter(Boolean).join(' · ') })),
   ]
   const inColumn = (id: string | null): ChangeRow[] => rows.filter((r) => (id === null ? r.phaseId === null || !phases.some((p) => p.id === r.phaseId) : r.phaseId === id))
+
+  const costLine = (id: string | null): React.JSX.Element | null => {
+    const c = id === null ? undefined : costs.get(id)
+    if (c === undefined) return null
+    return (
+      <div className="truncate text-[11px] text-muted-foreground tabular-nums" title={`The monthly bill once this phase has landed.${c.unknown > 0 ? ` ${c.unknown} parts have no cost entered.` : ''}`}>
+        {formatMoney(c.monthly, model.meta.currency)} a month{c.delta !== 0 && ` (${formatMoney(c.delta, model.meta.currency, { signed: true })})`}
+        {c.unknown > 0 && ', incomplete'}
+      </div>
+    )
+  }
 
   const drop = (phase: string | null, key: string): void => {
     const r = rows.find((x) => x.id === key)
@@ -112,6 +137,7 @@ export function RoadmapBoard(): React.JSX.Element {
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-semibold">{col.name}</div>
                 <div className="truncate text-[11px] text-muted-foreground">{col.sub}</div>
+                {costLine(col.id)}
               </div>
               <span className="rounded bg-muted px-1.5 font-mono text-[10.5px] tabular-nums">{items.length}</span>
               {col.id !== null && (

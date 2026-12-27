@@ -6,7 +6,7 @@ import { createEntry, createSeries, deleteNote, notesIndex, notesTasksAndMention
 import { assertNotLink, confinedDir } from './project/confine.ts'
 import { removeStaleTemps, writeFileAtomic } from './store/atomic.ts'
 import { adrFilename, adrMarkdown } from '../shared/export/adr.ts'
-import type { Cmd, Req, Res, Result } from '../shared/ipc.ts'
+import type { Cmd, Req, Res, ResolvedRepo, Result } from '../shared/ipc.ts'
 import { AppStateStore } from './app-state.ts'
 import { EventBus } from './bus.ts'
 import { HarpoonError, toResult } from './errors.ts'
@@ -28,6 +28,14 @@ import { join } from 'node:path'
 import { deleteCollection, listCollection, putCollection } from './project/collections.ts'
 import { renderExport } from './export/index.ts'
 import { discoverRepos, resolveRepos } from './project/repos.ts'
+import { listBases } from './checks/changes.ts'
+import { projectImpact } from './checks/check.ts'
+import { checkEvidence } from './checks/evidence.ts'
+import { impactMarkdown } from './checks/report.ts'
+import { applySeed } from './ingest/apply-seed.ts'
+import { seedRepository } from './ingest/seed.ts'
+import { readTraffic } from './ingest/traces.ts'
+import { Draft } from './ai/draft.ts'
 
 export interface CoreOptions {
   home: string
@@ -74,6 +82,17 @@ export async function createCore(o: CoreOptions): Promise<Core> {
     else if (e.kind === 'project-closed') void proposals.load(null)
   })
 
+  const reposOf = (): Promise<ResolvedRepo[]> => {
+    const s = projects.require()
+    return resolveRepos(s.root, s.model.meta.repos, state.state.repoPaths[s.model.meta.id] ?? {})
+  }
+  /** The project folder (null), or where a linked repository is on this machine. */
+  const folderOf = async (repo: string | null): Promise<string> => {
+    const path = repo === null ? projects.require().root : (await reposOf()).find((r) => r.id === repo)?.path
+    if (path == null) throw new HarpoonError('NOT_FOUND', 'That repository is not cloned on this machine (Project settings → Repositories).')
+    return path
+  }
+
   const handlers: CoreHandlers = {
     'project.inspect': (r) => projects.inspect(r.dir),
     'project.create': (r) => projects.create(r.dir, r.name, r.template),
@@ -92,16 +111,31 @@ export async function createCore(o: CoreOptions): Promise<Core> {
     'project.createLocal': (r) => projects.createLocal(r.name, r.template),
     'project.importFile': (r) => projects.importFile(r.path),
     'project.saveCopy': (r) => projects.saveCopy(r.dir),
-    'repo.resolve': () => {
-      const s = projects.require()
-      return resolveRepos(s.root, s.model.meta.repos, state.state.repoPaths[s.model.meta.id] ?? {})
-    },
+    'repo.resolve': () => reposOf(),
     'repo.setLocalPath': async (r) => {
       const s = projects.require()
       const local = await state.setRepoPath(s.model.meta.id, r.repoId, r.path)
       return resolveRepos(s.root, s.model.meta.repos, local)
     },
     'repo.scan': (r) => discoverRepos(r.dir),
+    'checks.bases': async (r) => listBases(await folderOf(r.repo)),
+    'checks.impact': async (r) => {
+      const s = projects.require()
+      const found = await projectImpact(s.root, s.model, await reposOf(), r)
+      return { ...found, markdown: impactMarkdown(s.model, found) }
+    },
+    'checks.evidence': async () => {
+      const s = projects.require()
+      return checkEvidence(s.root, s.model, await reposOf())
+    },
+    'checks.scan': async (r) => {
+      const { model } = projects.require()
+      const seed = await seedRepository(await folderOf(r.repo))
+      const draft = new Draft(model)
+      const { added, links, features } = applySeed(draft, seed, null, r.repo, 'seed')
+      return { ops: draft.proposalOps(), added, links, features, notes: seed.notes }
+    },
+    'checks.traffic': (r) => readTraffic(r.path),
     'ai.providers': (r) => providers.views(r.force === true),
     'mcp.external.get': () => Promise.resolve(external.view()),
     'mcp.external.set': (r) => external.set(r),

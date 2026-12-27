@@ -1136,7 +1136,7 @@ The user adds: `
   }
 
   /**
-   * Import: a deterministic seed (compose, Kubernetes, manifests), one inventory pass that confirms and completes
+   * Import: a deterministic seed (compose, Kubernetes, Terraform, API specs, manifests), one inventory pass that confirms and completes
    * the system map, then parallel deep dives into each service (inner parts, features, outbound calls), all into
    * the same draft.
    */
@@ -1167,7 +1167,7 @@ The user adds: `
       this.#activity(s, 'seed', `Staged ${r.added} components and ${r.links} links from ${targets.length > 1 ? `${t.name}'s ` : ''}infrastructure files`, 'ok')
       found.push(...seed.nodes.map((n) => `${n.name} [${n.kind}]${targets.length > 1 ? ` (${t.name})` : ''}`))
     }
-    let seedNote = 'A deterministic scan found no docker-compose, Kubernetes or package manifests.'
+    let seedNote = 'A deterministic scan found no docker-compose, Kubernetes, Terraform, OpenAPI, AsyncAPI or package manifests.'
     if (found.length > 0) {
       seedNote = `A deterministic scan of infrastructure files already staged these components in the draft (verify them; fix kinds, names and links; remove false ones${scoped ? ' and any outside the requested scope' : ''}): ${found.join(', ')}.`
     }

@@ -1,5 +1,6 @@
 // Facts about one proposed option, computed from its ops so nobody has to type them: how much it changes, which
 // services it touches, new vendors and data exposure, problems it introduces, and how far its impact reaches.
+import { costWhenDone } from './cost.ts'
 import { compareModels } from './diff.ts'
 import { dataScope } from './governance.ts'
 import { lintModel } from './lint.ts'
@@ -23,6 +24,8 @@ export interface OptionFacts {
   newProblems: number
   /** Existing components that depend on what it changes (upstream impact). */
   impact: number
+  /** Monthly cost it adds (or, below zero, saves), and how many new parts have no figure. */
+  cost: { delta: number; unknown: number }
 }
 
 const top = (m: Model, id: string): string => {
@@ -76,6 +79,10 @@ export function optionFacts(base: Model, ops: readonly Op[]): { facts: OptionFac
     for (const id of ids) if (id !== '') for (const x of blastRadius(base, id, 'upstream')) if (x !== id) impacted.add(x)
   }
 
+  // Parts it retires stop costing anything once it is done, though they still run today.
+  const [costBefore, costAfter] = [costWhenDone(base), costWhenDone(after)]
+  const hadNoCost = new Set(costBefore.unknown)
+
   return {
     after,
     facts: {
@@ -87,6 +94,7 @@ export function optionFacts(base: Model, ops: readonly Op[]): { facts: OptionFac
       dataExposure,
       newProblems,
       impact: impacted.size,
+      cost: { delta: costAfter.monthly - costBefore.monthly, unknown: costAfter.unknown.filter((id) => !hadNoCost.has(id)).length },
     },
   }
 }

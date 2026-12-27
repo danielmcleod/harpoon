@@ -57,7 +57,9 @@ export interface UiState {
   /** Project settings dialog: the open tab (null: closed). */
   settings: 'general' | 'repos' | 'teams' | 'phases' | 'data' | 'rules' | 'notion' | 'ai' | null
   /** Help dialog: the open topic (null: closed). */
-  help: 'start' | 'diagram' | 'views' | 'ai' | 'rules' | 'saving' | 'keys' | null
+  help: 'start' | 'diagram' | 'views' | 'ai' | 'rules' | 'checks' | 'saving' | 'keys' | null
+  /** Code checks dialog: the open tab (null: closed). */
+  checks: 'changes' | 'evidence' | 'scan' | 'traffic' | null
   /** Notes view: the live diagram beside the note, and the inspector (closed unless opened, to keep the room). */
   notesDiagram: boolean
   notesInspector: boolean
@@ -84,7 +86,8 @@ export interface AiState {
   activeRunId: string | null
   /** Live draft ops per run (net change from the model the run started from). */
   drafts: Record<string, Op[]>
-  highlight: { runId: string; nodeIds: string[]; note: string | null } | null
+  /** `runId` null: Harpoon points at these itself (a code check), not an AI run. */
+  highlight: { runId: string | null; nodeIds: string[]; note: string | null } | null
   proposals: Record<string, Proposal>
   /** What the canvas shows as a diff overlay: a proposal, or a run's live draft. */
   review: { kind: 'proposal'; id: string } | { kind: 'draft'; runId: string } | null
@@ -150,6 +153,7 @@ export const INITIAL_UI: UiState = {
   lens: null,
   settings: null,
   help: null,
+  checks: null,
   notesDiagram: true,
   notesInspector: false,
   view: 'canvas',

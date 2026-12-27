@@ -3,7 +3,7 @@
 import { useCanEditDiagram } from '../state/editable.ts'
 import { TimeBar } from '../time/TimeBar.tsx'
 import { Panel, useReactFlow } from '@xyflow/react'
-import { Box, Cable, ChevronRight, Expand, Hexagon, Home, LayoutGrid, Minus, Network, Plus, Shrink, Sparkles, Wand2, X } from 'lucide-react'
+import { Box, Cable, Crosshair, ChevronRight, Expand, Hexagon, Home, LayoutGrid, Minus, Network, Plus, Shrink, Sparkles, Wand2, X } from 'lucide-react'
 import { cn } from '../lib/cn.ts'
 import { ancestorsOf } from '@shared/model/queries.ts'
 import { Button } from '../components/ui/Button.tsx'
@@ -29,6 +29,7 @@ export function CanvasChrome(): React.JSX.Element {
   const detail = useStore((s) => s.ui.detail)
   const overview = detail === 'overview'
   const pointed = useStore((s) => s.ai.highlight?.nodeIds.length ?? 0)
+  const ownNote = useStore((s) => (s.ai.highlight?.runId === null ? s.ai.highlight.note : null))
   const crumbs = focusId === null ? [] : [...ancestorsOf(model, focusId).reverse(), model.nodes[focusId]].filter((n) => n !== undefined)
 
   const expandAll = (): void => {
@@ -54,9 +55,9 @@ export function CanvasChrome(): React.JSX.Element {
           ))}
         </nav>
         {pointed > 0 && (
-          <button type="button" onClick={clearHighlight} title="The AI is pointing at these nodes; the rest is dimmed. Click (or Esc) to show everything again." className="mt-1.5 flex w-fit items-center gap-1.5 rounded-lg border border-info/40 bg-popover/95 px-2 py-1 text-xs shadow-sm hover:bg-accent">
-            <Sparkles className="size-3.5 text-info" />
-            AI highlight: {pointed} node{pointed === 1 ? '' : 's'}
+          <button type="button" onClick={clearHighlight} title="These nodes are pointed out; the rest is dimmed. Click (or Esc) to show everything again." className="mt-1.5 flex w-fit items-center gap-1.5 rounded-lg border border-info/40 bg-popover/95 px-2 py-1 text-xs shadow-sm hover:bg-accent">
+            {ownNote === null ? <Sparkles className="size-3.5 text-info" /> : <Crosshair className="size-3.5 text-info" />}
+            {ownNote ?? 'AI highlight'}: {pointed} node{pointed === 1 ? '' : 's'}
             <X className="size-3 text-muted-foreground" />
           </button>
         )}
